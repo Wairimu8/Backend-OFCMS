@@ -1,0 +1,11 @@
+{% extends 'admin/base_site.html' %}
+{% block content %}
+<h1>Children</h1>
+<ul>
+  {% for child in children %}
+    <li><a href="{% url 'childplacement:child_detail' child.pk %}">{{ child.first_name }} {{ child.last_name }} ({{ child.registration_number }})</a></li>
+  {% empty %}
+    <li>No children found.</li>
+  {% endfor %}
+</ul>
+{% endblock %}

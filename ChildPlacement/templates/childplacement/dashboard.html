@@ -1,0 +1,14 @@
+{% extends 'admin/base_site.html' %}
+{% block content %}
+<h1>Dashboard</h1>
+<p>Total children: {{ total_children }}</p>
+<p>Active children: {{ active_children }}</p>
+<p>Placed children: {{ placed_children }}</p>
+<p>Open cases: {{ open_cases }}</p>
+<h2>Recent children</h2>
+<ul>
+  {% for child in recent_children %}
+    <li><a href="{% url 'childplacement:child_detail' child.pk %}">{{ child.first_name }} {{ child.last_name }}</a></li>
+  {% endfor %}
+</ul>
+{% endblock %}

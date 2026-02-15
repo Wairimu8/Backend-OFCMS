@@ -1,0 +1,32 @@
+{% extends 'admin/base_site.html' %}
+{% block content %}
+<h1>{{ child.first_name }} {{ child.last_name }}</h1>
+<p>Registration: {{ child.registration_number }}</p>
+<p>Status: {{ child.status }}</p>
+<h2>Placement Case</h2>
+{% if placement_case %}
+  <p>Case Number: {{ placement_case.case_number }}</p>
+  <p>Status: {{ placement_case.case_status }}</p>
+{% else %}
+  <p>No placement case.</p>
+{% endif %}
+
+<h2>Health Records</h2>
+<ul>
+  {% for record in health_records %}
+    <li>{{ record.record_date }} - {{ record.medical_conditions|default:'No details' }}</li>
+  {% empty %}
+    <li>No health records.</li>
+  {% endfor %}
+</ul>
+
+<h2>Documents</h2>
+<ul>
+  {% for doc in documents %}
+    <li><a href="{% url 'childplacement:document_download' doc.pk %}">{{ doc.document_title }}</a> ({{ doc.document_type }})</li>
+  {% empty %}
+    <li>No documents.</li>
+  {% endfor %}
+</ul>
+
+{% endblock %}
