@@ -2,6 +2,7 @@ from django.db import models
 from django.contrib.auth.models import User
 from django.core.validators import FileExtensionValidator
 from django.utils import timezone
+from accounts.models import Orphanage
 
 class Child(models.Model):
     """Child biodata model"""
@@ -27,6 +28,9 @@ class Child(models.Model):
     admission_date = models.DateField(auto_now_add=True)
     placement_date = models.DateField(null=True, blank=True)
     
+    # Orphanage Information
+    orphanage = models.ForeignKey(Orphanage, on_delete=models.CASCADE, related_name='children', null=True, blank=True)
+    
     # Contact Information
     phone_number = models.CharField(max_length=20, blank=True, null=True)
     email = models.EmailField(blank=True, null=True)
@@ -48,6 +52,27 @@ class Child(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+    
+    def is_editable(self):
+        """Check if child record can be edited (not placed in foster care unless DCS reopens)"""
+        # Get placement case if exists
+        if hasattr(self, 'placement_case'):
+            case = self.placement_case
+            # If case is closed, not editable
+            if case.case_status == 'Closed':
+                return False
+        # If child is in active placement, check if DCS has reopened the case
+        return True
+    
+    def can_edit_in_foster_care(self, user):
+        """Check if user can edit a child in foster care"""
+        # DCS officers can always edit
+        user_profile = getattr(user, 'profile', None)
+        if user_profile and user_profile.role == 'dcs_officer':
+            return True
+        if user.is_staff:
+            return True
+        return False
 
 
 class PlacementCase(models.Model):

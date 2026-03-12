@@ -44,9 +44,9 @@ curl -X POST http://127.0.0.1:8000/api/accounts/register/ \
 ```
 
 **Roles available:**
-- `orphanage_admin` - Full access to all features
+- `orphanage_admin` - Orphanage administrator; has access to child records, documents, and placement request actions but **cannot** view or modify follow-up visits, welfare assessments, or social-worker reports
 - `social_worker` - Can schedule visits, create assessments, upload documents
-- `dcs_officer` - Can review and approve placement requests
+- `dcs_officer` - Can review and approve placement requests and may interact with follow-up visits
 
 ---
 
@@ -142,7 +142,9 @@ curl -X POST http://127.0.0.1:8000/api/placements/families/ \
 ### 6. Schedule Follow-up Visit
 **POST** `/followups/visits/`
 
-**Required Role:** `social_worker` or `orphanage_admin`
+**Required Role:** `social_worker` or `dcs_officer`
+
+> **Note:** orphanage administrators are not permitted to schedule or view follow-up visits.
 
 ```bash
 TOKEN="your_token_here"
@@ -160,7 +162,9 @@ curl -X POST http://127.0.0.1:8000/api/followups/visits/ \
 ### 7. Mark Visit as Completed
 **POST** `/followups/visits/{id}/mark_completed/`
 
-**Required Role:** `social_worker`, `dcs_officer`, or `orphanage_admin`
+**Required Role:** `social_worker` or `dcs_officer`
+
+> **Note:** this action is intentionally blocked for orphanage administrators.
 
 ```bash
 TOKEN="your_token_here"

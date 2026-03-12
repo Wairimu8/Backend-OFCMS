@@ -9,6 +9,21 @@ class UserSerializer(serializers.ModelSerializer):
         fields = ('id', 'username', 'first_name', 'last_name', 'email')
 
 
+class UserWithProfileSerializer(serializers.ModelSerializer):
+    profile = serializers.SerializerMethodField()
+
+    class Meta:
+        model = User
+        # include profile data nested
+        fields = ('id', 'username', 'first_name', 'last_name', 'email', 'profile')
+
+    def get_profile(self, obj):
+        try:
+            return UserProfileSerializer(obj.profile).data
+        except UserProfile.DoesNotExist:
+            return None
+
+
 class UserProfileSerializer(serializers.ModelSerializer):
     user = UserSerializer()
 

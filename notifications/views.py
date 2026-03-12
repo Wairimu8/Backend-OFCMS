@@ -4,9 +4,20 @@ from rest_framework import serializers
 
 
 class NotificationSerializer(serializers.ModelSerializer):
+    # include a computed title for easier display in the UI
+    title = serializers.SerializerMethodField()
+
+    def get_title(self, obj):
+        # use first sentence or truncate message
+        text = obj.message or ''
+        # split on period followed by space, fallback to full text
+        title = text.split('. ')[0]
+        return title if len(title) <= 60 else title[:57] + '...'
+
     class Meta:
         model = Notification
-        fields = '__all__'
+        # list fields explicitly so title is included
+        fields = ['id', 'recipient', 'message', 'title', 'read', 'created_at', 'sent_at']
 
 
 class NotificationViewSet(viewsets.ModelViewSet):

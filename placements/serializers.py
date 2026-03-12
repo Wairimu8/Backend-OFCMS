@@ -1,20 +1,103 @@
 from rest_framework import serializers
 from .models import FosterFamily, PlacementRequest, PlacementHistory
+from django.contrib.auth.models import User
+
+
+class UserSimpleSerializer(serializers.ModelSerializer):
+    """Lightweight user serializer for nested inclusion"""
+    class Meta:
+        model = User
+        fields = ['id', 'username', 'first_name', 'last_name', 'email']
 
 
 class FosterFamilySerializer(serializers.ModelSerializer):
+    approved_by_name = serializers.CharField(source='approved_by.get_full_name', read_only=True)
+    placement_count = serializers.SerializerMethodField()
+    
     class Meta:
         model = FosterFamily
-        fields = '__all__'
+        fields = [
+            'id', 'family_name', 'address', 'phone', 'email', 'primary_contact',
+            'approved', 'approved_by', 'approved_by_name', 'approved_date',
+            'placement_count'
+        ]
+    
+    def get_placement_count(self, obj):
+        """Get count of active placements"""
+        return obj.placement_history.filter(end_date__isnull=True).count()
 
 
 class PlacementRequestSerializer(serializers.ModelSerializer):
+    child_details = serializers.SerializerMethodField()
+    family_details = FosterFamilySerializer(source='family', read_only=True)
+    requested_by_name = serializers.CharField(source='requested_by.get_full_name', read_only=True)
+    reviewed_by_name = serializers.CharField(source='reviewed_by.get_full_name', read_only=True, allow_null=True)
+    
     class Meta:
         model = PlacementRequest
-        fields = '__all__'
+        fields = [
+            'id', 'child', 'child_details', 'family', 'family_details',
+            'requested_by', 'requested_by_name', 'status', 'requested_date',
+            'reviewed_by', 'reviewed_by_name', 'reviewed_date', 'review_notes'
+        ]
+        read_only_fields = [
+            'id', 'child_details', 'family_details', 'requested_by', 'requested_by_name',
+            'status', 'requested_date', 'reviewed_by', 'reviewed_by_name',
+            'reviewed_date', 'review_notes'
+        ]
+    
+    def get_child_details(self, obj):
+        """Get child biodata"""
+        if obj.child:
+            return {
+                'id': obj.child.id,
+                'first_name': obj.child.first_name,
+                'last_name': obj.child.last_name,
+                'date_of_birth': obj.child.date_of_birth,
+                'gender': obj.child.gender,
+                'registration_number': obj.child.registration_number,
+                'status': obj.child.status
+            }
+        return None
 
 
 class PlacementHistorySerializer(serializers.ModelSerializer):
+    child_details = serializers.SerializerMethodField()
+    family_details = FosterFamilySerializer(source='family', read_only=True)
+    placed_by_name = serializers.CharField(source='placed_by.get_full_name', read_only=True)
+    duration_days = serializers.SerializerMethodField()
+    is_active = serializers.SerializerMethodField()
+    
     class Meta:
         model = PlacementHistory
-        fields = '__all__'
+        fields = [
+            'id', 'child', 'child_details', 'family', 'family_details',
+            'placed_by', 'placed_by_name', 'placement_date', 'end_date',
+            'duration_days', 'is_active', 'notes'
+        ]
+        read_only_fields = [
+            'id', 'child_details', 'family_details', 'placed_by', 'placed_by_name',
+            'duration_days', 'is_active'
+        ]
+    
+    def get_child_details(self, obj):
+        """Get child biodata"""
+        if obj.child:
+            return {
+                'id': obj.child.id,
+                'first_name': obj.child.first_name,
+                'last_name': obj.child.last_name,
+                'registration_number': obj.child.registration_number,
+            }
+        return None
+    
+    def get_duration_days(self, obj):
+        """Calculate placement duration in days"""
+        from datetime import date
+        if obj.end_date:
+            return (obj.end_date - obj.placement_date).days
+        return (date.today() - obj.placement_date).days
+    
+    def get_is_active(self, obj):
+        """Check if placement is currently active"""
+        return obj.end_date is None

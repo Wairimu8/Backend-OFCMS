@@ -1,41 +1,131 @@
-from rest_framework import viewsets, permissions
+from rest_framework import viewsets, permissions, status
+from rest_framework.decorators import action
+from rest_framework.response import Response
 from rest_framework.exceptions import PermissionDenied
+from django.db.models import Q, Count
+from django.utils import timezone
+from datetime import timedelta
+
 from .models import Child, PlacementCase, HealthRecord, EducationDetail, PlacementDocument, CaseHistory
 from .serializers import (
     ChildSerializer, PlacementCaseSerializer, HealthRecordSerializer,
     EducationDetailSerializer, PlacementDocumentSerializer, CaseHistorySerializer
 )
+from placements.models import PlacementRequest
 
 
 class ChildViewSet(viewsets.ModelViewSet):
-    queryset = Child.objects.all()
     serializer_class = ChildSerializer
     permission_classes = [permissions.IsAuthenticated]
 
-    def perform_create(self, serializer):
+    def get_queryset(self):
+        """Filter children based on user role"""
         user_profile = getattr(self.request.user, 'profile', None)
-        # Only admins can create child records
-        if not (self.request.user.is_staff or (user_profile and user_profile.role == 'orphanage_admin')):
-            raise PermissionDenied("Only Admin can create child records")
-        serializer.save(created_by=self.request.user)
+        
+        # DCS Officers and staff see all children
+        if self.request.user.is_staff or (user_profile and user_profile.role == 'dcs_officer'):
+            return Child.objects.all()
+        
+        # Orphanage admins see only their orphanage's children
+        if user_profile and user_profile.role == 'orphanage_admin':
+            orphanage = user_profile.get_managed_orphanage()
+            if orphanage:
+                return Child.objects.filter(orphanage=orphanage)
+            return Child.objects.none()
+        
+        # Social workers see all children (for follow-up visits)
+        return Child.objects.all()
+
+    @staticmethod
+    def is_authorized(user):
+        """Check if user can manage child records (Admin, Orphanage Admin, or DCS Officer)"""
+        user_profile = getattr(user, 'profile', None)
+        return user.is_staff or (user_profile and user_profile.role in ['orphanage_admin', 'dcs_officer'])
+
+    def perform_create(self, serializer):
+        if not self.is_authorized(self.request.user):
+            raise PermissionDenied("Only Admin, Orphanage Admin, or DCS Officer can create child records")
+        
+        # If orphanage admin, associate child with their orphanage
+        user_profile = getattr(self.request.user, 'profile', None)
+        if user_profile and user_profile.role == 'orphanage_admin':
+            orphanage = user_profile.get_managed_orphanage()
+            if not orphanage:
+                raise PermissionDenied("Orphanage admin must be associated with an orphanage")
+            serializer.save(created_by=self.request.user, orphanage=orphanage)
+        else:
+            serializer.save(created_by=self.request.user)
 
     def perform_update(self, serializer):
+        if not self.is_authorized(self.request.user):
+            raise PermissionDenied("Only Admin, Orphanage Admin, or DCS Officer can update child records")
+        
+        child = self.get_object()
         user_profile = getattr(self.request.user, 'profile', None)
-        # Only admins can update
-        if not (self.request.user.is_staff or (user_profile and user_profile.role == 'orphanage_admin')):
-            raise PermissionDenied("Only Admin can update child records")
+        
+        # Check if child is in active placement (can't edit unless DCS)
+        if hasattr(child, 'placement_case'):
+            case = child.placement_case
+            if case.case_status in ['In Progress', 'Closed'] and not (user_profile and user_profile.role == 'dcs_officer') and not self.request.user.is_staff:
+                raise PermissionDenied("Cannot edit child record after placement has started. Only DCS Officers can modify records in active placements.")
+        
+        # Orphanage admins can only edit their own orphanage's children
+        if user_profile and user_profile.role == 'orphanage_admin':
+            orphanage = user_profile.get_managed_orphanage()
+            if child.orphanage != orphanage:
+                raise PermissionDenied("You can only edit children from your own orphanage")
+        
         serializer.save()
+
+    def perform_destroy(self, instance):
+        user_profile = getattr(self.request.user, 'profile', None)
+        
+        # Check if child has placement request or history
+        if hasattr(instance, 'placement_requests') and instance.placement_requests.exists():
+            raise PermissionDenied("Cannot delete child with placement requests")
+        
+        if hasattr(instance, 'placement_history') and instance.placement_history.exists():
+            raise PermissionDenied("Cannot delete child with placement history")
+        
+        # Orphanage admins can only delete from their own orphanage
+        if user_profile and user_profile.role == 'orphanage_admin':
+            orphanage = user_profile.get_managed_orphanage()
+            if instance.orphanage != orphanage:
+                raise PermissionDenied("You can only delete children from your own orphanage")
+        
+        instance.delete()
 
 
 class PlacementCaseViewSet(viewsets.ModelViewSet):
-    queryset = PlacementCase.objects.prefetch_related('history').all()
     serializer_class = PlacementCaseSerializer
     permission_classes = [permissions.IsAuthenticated]
 
-    def perform_create(self, serializer):
+    def get_queryset(self):
+        """Filter placement cases based on user role"""
         user_profile = getattr(self.request.user, 'profile', None)
-        if not (self.request.user.is_staff or (user_profile and user_profile.role == 'orphanage_admin')):
-            raise PermissionDenied("Only Admin can create placement cases")
+        
+        # DCS Officers and staff see all cases
+        if self.request.user.is_staff or (user_profile and user_profile.role == 'dcs_officer'):
+            return PlacementCase.objects.prefetch_related('history').all()
+        
+        # Orphanage admins see only their orphanage's cases
+        if user_profile and user_profile.role == 'orphanage_admin':
+            orphanage = user_profile.get_managed_orphanage()
+            if orphanage:
+                return PlacementCase.objects.filter(child__orphanage=orphanage).prefetch_related('history')
+            return PlacementCase.objects.none()
+        
+        return PlacementCase.objects.prefetch_related('history').all()
+
+    @staticmethod
+    def is_authorized(user):
+        """Check if user can manage placement cases (Admin, Orphanage Admin, or DCS Officer)"""
+        user_profile = getattr(user, 'profile', None)
+        return user.is_staff or (user_profile and user_profile.role in ['orphanage_admin', 'dcs_officer'])
+
+    def perform_create(self, serializer):
+        if not self.is_authorized(self.request.user):
+            raise PermissionDenied("Only Admin, Orphanage Admin, or DCS Officer can create placement cases")
         serializer.save()
 
 
@@ -44,11 +134,24 @@ class HealthRecordViewSet(viewsets.ModelViewSet):
     serializer_class = HealthRecordSerializer
     permission_classes = [permissions.IsAuthenticated]
 
+    def get_queryset(self):
+        """Filter health records based on user role"""
+        user_profile = getattr(self.request.user, 'profile', None)
+        
+        # Orphanage admins see only their orphanage's children's health records
+        if user_profile and user_profile.role == 'orphanage_admin':
+            orphanage = user_profile.get_managed_orphanage()
+            if orphanage:
+                return HealthRecord.objects.filter(child__orphanage=orphanage)
+            return HealthRecord.objects.none()
+        
+        return HealthRecord.objects.all()
+
     def perform_create(self, serializer):
         user_profile = getattr(self.request.user, 'profile', None)
-        allowed_roles = ['orphanage_admin', 'social_worker']
+        allowed_roles = ['orphanage_admin', 'social_worker', 'dcs_officer']
         if not (self.request.user.is_staff or (user_profile and user_profile.role in allowed_roles)):
-            raise PermissionDenied("Only Admin or Social Worker can add health records")
+            raise PermissionDenied("Only Admin, Orphanage Admin, Social Worker, or DCS Officer can add health records")
         serializer.save()
 
 
@@ -57,27 +160,182 @@ class EducationDetailViewSet(viewsets.ModelViewSet):
     serializer_class = EducationDetailSerializer
     permission_classes = [permissions.IsAuthenticated]
 
+    def get_queryset(self):
+        """Filter education records based on user role"""
+        user_profile = getattr(self.request.user, 'profile', None)
+        
+        # Orphanage admins see only their orphanage's children's education records
+        if user_profile and user_profile.role == 'orphanage_admin':
+            orphanage = user_profile.get_managed_orphanage()
+            if orphanage:
+                return EducationDetail.objects.filter(child__orphanage=orphanage)
+            return EducationDetail.objects.none()
+        
+        return EducationDetail.objects.all()
+
     def perform_create(self, serializer):
         user_profile = getattr(self.request.user, 'profile', None)
-        if not (self.request.user.is_staff or (user_profile and user_profile.role == 'orphanage_admin')):
-            raise PermissionDenied("Only Admin can add education details")
+        allowed_roles = ['orphanage_admin', 'dcs_officer']
+        if not (self.request.user.is_staff or (user_profile and user_profile.role in allowed_roles)):
+            raise PermissionDenied("Only Admin, Orphanage Admin, or DCS Officer can add education details")
         serializer.save()
 
 
 class PlacementDocumentViewSet(viewsets.ModelViewSet):
-    queryset = PlacementDocument.objects.all()
     serializer_class = PlacementDocumentSerializer
     permission_classes = [permissions.IsAuthenticated]
 
+    # document types that are considered social-worker generated reports;
+    # orphanage admins should never see or upload these
+    _restricted_types = ['Welfare Report', 'Home Visit Report', 'Assessment Report']
+
+    def get_queryset(self):
+        """Filter documents based on user role and document type"""
+        user_profile = getattr(self.request.user, 'profile', None)
+        qs = PlacementDocument.objects.all()
+        
+        # DCS Officers can see all documents (system custodian oversight)
+        if self.request.user.is_staff or (user_profile and user_profile.role == 'dcs_officer'):
+            return qs
+        
+        # Orphanage admins cannot see social worker reports and only their orphanage's docs
+        if user_profile and user_profile.role == 'orphanage_admin':
+            orphanage = user_profile.get_managed_orphanage()
+            qs = qs.exclude(document_type__in=self._restricted_types)
+            if orphanage:
+                return qs.filter(child__orphanage=orphanage)
+            return qs.none()
+        
+        # Social workers see all documents
+        return qs
+
     def perform_create(self, serializer):
         user_profile = getattr(self.request.user, 'profile', None)
-        allowed_roles = ['orphanage_admin', 'social_worker']
+        allowed_roles = ['orphanage_admin', 'social_worker', 'dcs_officer']
         if not (self.request.user.is_staff or (user_profile and user_profile.role in allowed_roles)):
-            raise PermissionDenied("Only Admin or Social Worker can upload documents")
-        serializer.save(uploaded_by=self.request.user)
+            raise PermissionDenied("Only Admin, Orphanage Admin, Social Worker, or DCS Officer can upload documents")
+        
+        # enforce that admins cannot upload documents that are meant for social workers
+        if user_profile and user_profile.role == 'orphanage_admin':
+            doc_type = serializer.validated_data.get('document_type')
+            if doc_type in self._restricted_types:
+                raise PermissionDenied("Orphanage administrators cannot upload social worker reports")
+        
+        serializer.save()
 
 
 class CaseHistoryViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = CaseHistory.objects.all()
     serializer_class = CaseHistorySerializer
     permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        """Filter case history based on user role"""
+        user_profile = getattr(self.request.user, 'profile', None)
+        
+        # Orphanage admins see only their orphanage's case history
+        if user_profile and user_profile.role == 'orphanage_admin':
+            orphanage = user_profile.get_managed_orphanage()
+            if orphanage:
+                return CaseHistory.objects.filter(placement_case__child__orphanage=orphanage)
+            return CaseHistory.objects.none()
+        
+        return CaseHistory.objects.all()
+
+
+class DashboardViewSet(viewsets.ViewSet):
+    """Dashboard statistics for orphanage admins"""
+    permission_classes = [permissions.IsAuthenticated]
+
+    @action(detail=False, methods=['GET'])
+    def orphanage_summary(self, request):
+        """Get dashboard summary for orphanage admin's dashboard"""
+        user_profile = getattr(request.user, 'profile', None)
+        
+        if user_profile and user_profile.role == 'orphanage_admin':
+            orphanage = user_profile.get_managed_orphanage()
+            if not orphanage:
+                return Response({'error': 'No orphanage associated'}, status=status.HTTP_400_BAD_REQUEST)
+            
+            # Get statistics for this orphanage
+            total_children = Child.objects.filter(orphanage=orphanage).count()
+            active_children = Child.objects.filter(orphanage=orphanage, status='Active').count()
+            placed_children = Child.objects.filter(orphanage=orphanage, status='Placed').count()
+            
+            # Placement requests statistics
+            placement_requests = PlacementRequest.objects.filter(child__orphanage=orphanage)
+            pending_requests = placement_requests.filter(status='Pending').count()
+            approved_requests = placement_requests.filter(status='Approved').count()
+            rejected_requests = placement_requests.filter(status='Rejected').count()
+            
+            # Incomplete records - children missing key documents or information
+            children_needing_attention = []
+            for child in Child.objects.filter(orphanage=orphanage):
+                missing_items = []
+                
+                # Check for missing biodata
+                if not child.birth_certificate or not child.national_id:
+                    missing_items.append('identification_documents')
+                
+                # Check for missing health records
+                if not child.health_records.exists():
+                    missing_items.append('health_records')
+                
+                # Check for missing education details
+                if not hasattr(child, 'education_detail'):
+                    missing_items.append('education_details')
+                
+                # Check for missing placement case
+                if not hasattr(child, 'placement_case'):
+                    missing_items.append('placement_case')
+                
+                if missing_items:
+                    children_needing_attention.append({
+                        'child_id': child.id,
+                        'child_name': f"{child.first_name} {child.last_name}",
+                        'registration_number': child.registration_number,
+                        'missing_items': missing_items
+                    })
+            
+            return Response({
+                'orphanage': {
+                    'id': orphanage.id,
+                    'name': orphanage.name,
+                    'location': f"{orphanage.sub_county}, {orphanage.county}" if orphanage.sub_county and orphanage.county else orphanage.county or "N/A"
+                },
+                'children_summary': {
+                    'total': total_children,
+                    'active': active_children,
+                    'placed': placed_children,
+                },
+                'placement_requests': {
+                    'pending': pending_requests,
+                    'approved': approved_requests,
+                    'rejected': rejected_requests,
+                    'total': placement_requests.count(),
+                },
+                'records_needing_attention': {
+                    'count': len(children_needing_attention),
+                    'children': children_needing_attention[:10],  # Limit to 10 for performance
+                }
+            })
+        elif request.user.is_staff:
+            # System admin dashboard - show all statistics
+            total_children = Child.objects.count()
+            total_orphanages = Orphanage.objects.count()
+            placement_requests = PlacementRequest.objects.all()
+            
+            return Response({
+                'system_overview': {
+                    'total_children': total_children,
+                    'total_orphanages': total_orphanages,
+                    'placement_requests_pending': placement_requests.filter(status='Pending').count(),
+                    'placement_requests_approved': placement_requests.filter(status='Approved').count(),
+                }
+            })
+        else:
+            return Response({'error': 'Unauthorized'}, status=status.HTTP_403_FORBIDDEN)
+
+
+# Import Orphanage model for dashboard
+from accounts.models import Orphanage
