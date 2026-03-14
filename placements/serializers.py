@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from .models import FosterFamily, PlacementRequest, PlacementHistory
+from .models import FosterFamily, PlacementRequest, PlacementHistory, PlacementDocument
 from django.contrib.auth.models import User
 
 
@@ -8,6 +8,20 @@ class UserSimpleSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ['id', 'username', 'first_name', 'last_name', 'email']
+
+
+class PlacementDocumentSerializer(serializers.ModelSerializer):
+    """Serializer for supporting documents attached to placement requests"""
+    uploaded_by_name = serializers.CharField(source='uploaded_by.get_full_name', read_only=True)
+    document_file = serializers.FileField(required=True)
+    
+    class Meta:
+        model = PlacementDocument
+        fields = [
+            'id', 'placement_request', 'document_type', 'document_file', 'file_name',
+            'uploaded_by', 'uploaded_by_name', 'uploaded_date', 'description'
+        ]
+        read_only_fields = ['id', 'uploaded_by', 'uploaded_by_name', 'uploaded_date']
 
 
 class FosterFamilySerializer(serializers.ModelSerializer):
@@ -32,18 +46,20 @@ class PlacementRequestSerializer(serializers.ModelSerializer):
     family_details = FosterFamilySerializer(source='family', read_only=True)
     requested_by_name = serializers.CharField(source='requested_by.get_full_name', read_only=True)
     reviewed_by_name = serializers.CharField(source='reviewed_by.get_full_name', read_only=True, allow_null=True)
+    documents = PlacementDocumentSerializer(many=True, read_only=True)
     
     class Meta:
         model = PlacementRequest
         fields = [
             'id', 'child', 'child_details', 'family', 'family_details',
             'requested_by', 'requested_by_name', 'status', 'requested_date',
-            'reviewed_by', 'reviewed_by_name', 'reviewed_date', 'review_notes'
+            'reviewed_by', 'reviewed_by_name', 'reviewed_date', 'review_notes',
+            'submitted_to_dcs_date', 'documents'
         ]
         read_only_fields = [
             'id', 'child_details', 'family_details', 'requested_by', 'requested_by_name',
             'status', 'requested_date', 'reviewed_by', 'reviewed_by_name',
-            'reviewed_date', 'review_notes'
+            'reviewed_date', 'review_notes', 'submitted_to_dcs_date', 'documents'
         ]
     
     def get_child_details(self, obj):

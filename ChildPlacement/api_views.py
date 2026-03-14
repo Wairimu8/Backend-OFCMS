@@ -12,6 +12,7 @@ from .serializers import (
     EducationDetailSerializer, PlacementDocumentSerializer, CaseHistorySerializer
 )
 from placements.models import PlacementRequest
+from accounts.models import Orphanage
 
 
 class ChildViewSet(viewsets.ModelViewSet):
@@ -252,10 +253,23 @@ class DashboardViewSet(viewsets.ViewSet):
         """Get dashboard summary for orphanage admin's dashboard"""
         user_profile = getattr(request.user, 'profile', None)
         
-        if user_profile and user_profile.role == 'orphanage_admin':
+        # Check if user has a profile
+        if not user_profile:
+            return Response(
+                {'error': 'User profile not found. Please contact system administrator.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        is_orphanage_admin = user_profile.role == 'orphanage_admin'
+        is_staff = request.user.is_staff
+        
+        if is_orphanage_admin:
             orphanage = user_profile.get_managed_orphanage()
             if not orphanage:
-                return Response({'error': 'No orphanage associated'}, status=status.HTTP_400_BAD_REQUEST)
+                return Response(
+                    {'error': f'Orphanage admin profile not linked to any orphanage. Current role: {user_profile.role}'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
             
             # Get statistics for this orphanage
             total_children = Child.objects.filter(orphanage=orphanage).count()
@@ -319,7 +333,7 @@ class DashboardViewSet(viewsets.ViewSet):
                     'children': children_needing_attention[:10],  # Limit to 10 for performance
                 }
             })
-        elif request.user.is_staff:
+        elif is_staff:
             # System admin dashboard - show all statistics
             total_children = Child.objects.count()
             total_orphanages = Orphanage.objects.count()
@@ -334,8 +348,7 @@ class DashboardViewSet(viewsets.ViewSet):
                 }
             })
         else:
-            return Response({'error': 'Unauthorized'}, status=status.HTTP_403_FORBIDDEN)
-
-
-# Import Orphanage model for dashboard
-from accounts.models import Orphanage
+            return Response(
+                {'error': f'User role "{user_profile.role}" does not have access to dashboard'},
+                status=status.HTTP_403_FORBIDDEN
+            )

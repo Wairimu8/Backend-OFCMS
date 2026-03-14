@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as DefaultUserAdmin
 from django.contrib.auth.models import User
-from .models import UserProfile, Role
+from .models import UserProfile, Role, Orphanage
 
 
 class CustomUserAdmin(DefaultUserAdmin):
@@ -48,3 +48,10 @@ class UserProfileAdmin(admin.ModelAdmin):
     list_display = ('user', 'role', 'phone', 'organisation')
     list_filter = ('role',)
     search_fields = ('user__username', 'user__first_name', 'user__last_name')
+
+
+@admin.register(Orphanage)
+class OrphanageAdmin(admin.ModelAdmin):
+    list_display = ('name', 'county', 'contact_person', 'email')
+    search_fields = ('name', 'county', 'email', 'contact_person')
+    list_filter = ('county',)
