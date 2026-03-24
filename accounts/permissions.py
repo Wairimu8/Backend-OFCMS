@@ -1,4 +1,54 @@
 from rest_framework import permissions
+from .models import UserProfile, Role
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+def get_user_profile(user):
+    """
+    Safely get or create user profile.
+    Handles cases where user doesn't have a profile yet.
+    
+    Returns: UserProfile instance or None if user not authenticated
+    """
+    if not user or not user.is_authenticated:
+        return None
+    
+    try:
+        # Try to get existing profile
+        profile = user.profile
+        return profile
+    except UserProfile.DoesNotExist:
+        # Create default profile if doesn't exist
+        logger.warning(f"User {user.username} (ID: {user.id}) missing profile - creating default")
+        profile, created = UserProfile.objects.get_or_create(
+            user=user,
+            defaults={'role': Role.SOCIAL_WORKER}
+        )
+        if created:
+            logger.info(f"Created default profile for user {user.username} with role: {profile.role}")
+        return profile
+
+
+def user_has_role(user, allowed_roles):
+    """
+    Check if user has one of the allowed roles.
+    
+    Args:
+        user: Django User instance
+        allowed_roles: string or list of allowed role values
+        
+    Returns: bool
+    """
+    if isinstance(allowed_roles, str):
+        allowed_roles = [allowed_roles]
+    
+    profile = get_user_profile(user)
+    if not profile:
+        return False
+    
+    return profile.role in allowed_roles
 
 
 class RolePermission(permissions.BasePermission):
@@ -14,7 +64,4 @@ class RolePermission(permissions.BasePermission):
         allowed = getattr(view, 'allowed_roles', None)
         if allowed is None:
             return True
-        profile = getattr(request.user, 'profile', None)
-        if not profile:
-            return False
-        return profile.role in allowed
+        return user_has_role(request.user, allowed)

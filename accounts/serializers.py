@@ -1,6 +1,6 @@
 from rest_framework import serializers
 from django.contrib.auth.models import User
-from .models import UserProfile
+from .models import UserProfile, Orphanage
 
 
 class UserSerializer(serializers.ModelSerializer):
@@ -30,3 +30,10 @@ class UserProfileSerializer(serializers.ModelSerializer):
     class Meta:
         model = UserProfile
         fields = ('user', 'role', 'phone', 'organisation')
+
+
+class OrphanageSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Orphanage
+        fields = ('id', 'name', 'registration_number', 'address', 'county', 'sub_county', 
+                  'phone', 'email', 'contact_person', 'contact_phone', 'created_at', 'updated_at')

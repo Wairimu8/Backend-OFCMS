@@ -250,7 +250,9 @@ class DashboardViewSet(viewsets.ViewSet):
 
     @action(detail=False, methods=['GET'])
     def orphanage_summary(self, request):
-        """Get dashboard summary for orphanage admin's dashboard"""
+        """Get enhanced dashboard summary for orphanage admin's dashboard"""
+        from placements.models import FosterFamily, PlacementRequest, PlacementHistory, AdoptionApplication
+        
         user_profile = getattr(request.user, 'profile', None)
         
         # Check if user has a profile
@@ -281,6 +283,19 @@ class DashboardViewSet(viewsets.ViewSet):
             pending_requests = placement_requests.filter(status='Pending').count()
             approved_requests = placement_requests.filter(status='Approved').count()
             rejected_requests = placement_requests.filter(status='Rejected').count()
+            submitted_requests = placement_requests.filter(status='Submitted to DCS').count()
+            
+            # Adoption applications statistics
+            adoption_apps = AdoptionApplication.objects.filter(child__orphanage=orphanage)
+            draft_adoptions = adoption_apps.filter(status='Draft').count()
+            submitted_adoptions = adoption_apps.filter(status='Submitted').count()
+            approved_adoptions = adoption_apps.filter(status='Approved').count()
+            completed_adoptions = adoption_apps.filter(status='Completed').count()
+            
+            # Foster families statistics
+            total_families = FosterFamily.objects.count()
+            approved_families = FosterFamily.objects.filter(approved=True).count()
+            active_placements = PlacementHistory.objects.filter(end_date__isnull=True).count()
             
             # Incomplete records - children missing key documents or information
             children_needing_attention = []
@@ -311,6 +326,34 @@ class DashboardViewSet(viewsets.ViewSet):
                         'missing_items': missing_items
                     })
             
+            # Recent activities
+            recent_requests = placement_requests.order_by('-requested_date')[:5]
+            recent_activities = [
+                {
+                    'type': 'placement_request',
+                    'status': req.status,
+                    'child': f"{req.child.first_name} {req.child.last_name}",
+                    'family': req.family.family_name,
+                    'date': req.requested_date,
+                    'id': req.id
+                }
+                for req in recent_requests
+            ]
+            
+            recent_adoptions = adoption_apps.order_by('-created_at')[:3]
+            for adoption in recent_adoptions:
+                recent_activities.append({
+                    'type': 'adoption_application',
+                    'status': adoption.status,
+                    'child': f"{adoption.child.first_name} {adoption.child.last_name}",
+                    'family': adoption.family.family_name,
+                    'date': adoption.created_at,
+                    'id': adoption.id
+                })
+            
+            # Sort by date, most recent first
+            recent_activities.sort(key=lambda x: x['date'], reverse=True)
+            
             return Response({
                 'orphanage': {
                     'id': orphanage.id,
@@ -322,29 +365,62 @@ class DashboardViewSet(viewsets.ViewSet):
                     'active': active_children,
                     'placed': placed_children,
                 },
-                'placement_requests': {
+                'placement_requests_summary': {
                     'pending': pending_requests,
                     'approved': approved_requests,
                     'rejected': rejected_requests,
+                    'submitted_to_dcs': submitted_requests,
                     'total': placement_requests.count(),
+                },
+                'adoption_applications_summary': {
+                    'draft': draft_adoptions,
+                    'submitted': submitted_adoptions,
+                    'approved': approved_adoptions,
+                    'completed': completed_adoptions,
+                    'total': adoption_apps.count(),
+                },
+                'foster_families_summary': {
+                    'total_registered': total_families,
+                    'approved': approved_families,
+                    'active_placements': active_placements,
                 },
                 'records_needing_attention': {
                     'count': len(children_needing_attention),
                     'children': children_needing_attention[:10],  # Limit to 10 for performance
-                }
+                },
+                'recent_activities': recent_activities[:10]  # Show 10 most recent activities
             })
         elif is_staff:
             # System admin dashboard - show all statistics
+            from placements.models import FosterFamily, PlacementRequest, AdoptionApplication, PlacementHistory
+            
             total_children = Child.objects.count()
             total_orphanages = Orphanage.objects.count()
             placement_requests = PlacementRequest.objects.all()
+            adoption_apps = AdoptionApplication.objects.all()
             
             return Response({
                 'system_overview': {
                     'total_children': total_children,
                     'total_orphanages': total_orphanages,
-                    'placement_requests_pending': placement_requests.filter(status='Pending').count(),
-                    'placement_requests_approved': placement_requests.filter(status='Approved').count(),
+                    'total_foster_families': FosterFamily.objects.count(),
+                    'approved_families': FosterFamily.objects.filter(approved=True).count(),
+                    'active_placements': PlacementHistory.objects.filter(end_date__isnull=True).count(),
+                },
+                'placement_requests_overview': {
+                    'pending': placement_requests.filter(status='Pending').count(),
+                    'approved': placement_requests.filter(status='Approved').count(),
+                    'rejected': placement_requests.filter(status='Rejected').count(),
+                    'submitted_to_dcs': placement_requests.filter(status='Submitted to DCS').count(),
+                    'total': placement_requests.count(),
+                },
+                'adoption_applications_overview': {
+                    'draft': adoption_apps.filter(status='Draft').count(),
+                    'submitted': adoption_apps.filter(status='Submitted').count(),
+                    'under_review': adoption_apps.filter(status='Under Review').count(),
+                    'approved': adoption_apps.filter(status='Approved').count(),
+                    'completed': adoption_apps.filter(status='Completed').count(),
+                    'total': adoption_apps.count(),
                 }
             })
         else:

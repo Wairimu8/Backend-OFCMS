@@ -6,6 +6,8 @@ from rest_framework import serializers
 class NotificationSerializer(serializers.ModelSerializer):
     # include a computed title for easier display in the UI
     title = serializers.SerializerMethodField()
+    # explicitly define recipient as PrimaryKeyRelatedField to properly serialize the FK
+    recipient = serializers.PrimaryKeyRelatedField(read_only=True)
 
     def get_title(self, obj):
         # use first sentence or truncate message
@@ -23,6 +25,7 @@ class NotificationSerializer(serializers.ModelSerializer):
 class NotificationViewSet(viewsets.ModelViewSet):
     serializer_class = NotificationSerializer
     permission_classes = [permissions.IsAuthenticated]
+    queryset = Notification.objects.all()
 
     def get_queryset(self):
         # Users only see their own notifications

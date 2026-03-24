@@ -4,14 +4,14 @@ from rest_framework.authtoken.models import Token
 from rest_framework.decorators import api_view, permission_classes
 from django.contrib.auth import authenticate
 from django.contrib.auth.models import User
-from .serializers import UserSerializer, UserProfileSerializer, UserWithProfileSerializer
-from .models import UserProfile
+from .serializers import UserSerializer, UserProfileSerializer, UserWithProfileSerializer, OrphanageSerializer
+from .models import UserProfile, Orphanage
 from .permissions import RolePermission
 
 
 class UserViewSet(viewsets.ModelViewSet):
     queryset = User.objects.all()
-    serializer_class = UserSerializer
+    serializer_class = UserWithProfileSerializer
     permission_classes = [permissions.IsAuthenticated]
 
     def get_permissions(self):
@@ -112,6 +112,76 @@ class UserProfileViewSet(viewsets.ModelViewSet):
         if not (request.user.is_staff or self.check_dcs_officer_permission()):
             return Response(
                 {'detail': 'Only DCS Officer or Administrator can delete user profiles'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        return super().destroy(request, *args, **kwargs)
+
+
+class OrphanageViewSet(viewsets.ModelViewSet):
+    """ViewSet for managing orphanages - DCS Officers only"""
+    queryset = Orphanage.objects.all()
+    serializer_class = OrphanageSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def check_dcs_officer_permission(self):
+        """Check if user is DCS Officer (System Custodian)"""
+        user_profile = getattr(self.request.user, 'profile', None)
+        return user_profile and user_profile.role == 'dcs_officer'
+
+    def list(self, request, *args, **kwargs):
+        """DCS Officers and Orphanage Admins can view orphanages"""
+        user_profile = getattr(request.user, 'profile', None)
+        if not (request.user.is_staff or self.check_dcs_officer_permission() or 
+                (user_profile and user_profile.role == 'orphanage_admin')):
+            return Response(
+                {'detail': 'Only DCS Officers can view orphanages'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        return super().list(request, *args, **kwargs)
+
+    def retrieve(self, request, *args, **kwargs):
+        """DCS Officers and Orphanage Admins can retrieve orphanage details"""
+        user_profile = getattr(request.user, 'profile', None)
+        if not (request.user.is_staff or self.check_dcs_officer_permission() or 
+                (user_profile and user_profile.role == 'orphanage_admin')):
+            return Response(
+                {'detail': 'Only DCS Officers can view orphanage details'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        return super().retrieve(request, *args, **kwargs)
+
+    def create(self, request, *args, **kwargs):
+        """Only DCS Officers and Django admins can create orphanages"""
+        if not (request.user.is_staff or self.check_dcs_officer_permission()):
+            return Response(
+                {'detail': 'Only DCS Officer or Administrator can create orphanages'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        return super().create(request, *args, **kwargs)
+
+    def update(self, request, *args, **kwargs):
+        """Only DCS Officers and Django admins can update orphanages"""
+        if not (request.user.is_staff or self.check_dcs_officer_permission()):
+            return Response(
+                {'detail': 'Only DCS Officer or Administrator can update orphanages'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        """Only DCS Officers and Django admins can partially update orphanages"""
+        if not (request.user.is_staff or self.check_dcs_officer_permission()):
+            return Response(
+                {'detail': 'Only DCS Officer or Administrator can update orphanages'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        return super().partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        """Only DCS Officers and Django admins can delete orphanages"""
+        if not (request.user.is_staff or self.check_dcs_officer_permission()):
+            return Response(
+                {'detail': 'Only DCS Officer or Administrator can delete orphanages'},
                 status=status.HTTP_403_FORBIDDEN
             )
         return super().destroy(request, *args, **kwargs)
