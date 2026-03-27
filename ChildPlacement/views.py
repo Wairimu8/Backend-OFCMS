@@ -334,7 +334,7 @@ def download_document(request, doc_id):
 def dashboard(request):
     """Dashboard view with overview statistics"""
     context = {
-        'total_children': Child.objects.count(),
+        'total_children': Child.objects.exclude(status__in=['Placed', 'Adopted', 'Transferred']).count(),
         'active_children': Child.objects.filter(status='Active').count(),
         'placed_children': Child.objects.filter(status='Placed').count(),
         'open_cases': PlacementCase.objects.filter(case_status='Open').count(),

@@ -13,6 +13,7 @@ from .serializers import (
     AdoptionHistorySerializer
 )
 from notifications.models import Notification
+from accounts.permissions import get_user_profile, user_has_role
 
 
 class FosterFamilyViewSet(viewsets.ModelViewSet):
@@ -22,72 +23,60 @@ class FosterFamilyViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         """Filter families based on user role"""
-        user_profile = getattr(self.request.user, 'profile', None)
+        user_profile = get_user_profile(self.request.user)
         
         # DCS officers see all families
         if user_profile and user_profile.role == 'dcs_officer':
             return self.queryset
         
-        # Orphanage admins see all families (they can now manage them)
+        # Orphanage admins see only APPROVED families
         if user_profile and user_profile.role == 'orphanage_admin':
-            return self.queryset
+            return self.queryset.filter(approved=True)
         
         # Others see nothing
         return FosterFamily.objects.none()
 
     @staticmethod
     def is_authorized_to_manage(user):
-        """Check if user can manage foster families (DCS Officer or Orphanage Admin)"""
-        user_profile = getattr(user, 'profile', None)
-        return user_profile and user_profile.role in ['dcs_officer', 'orphanage_admin']
+        """Check if user can manage foster families (DCS Officer ONLY)"""
+        user_profile = get_user_profile(user)
+        return user_profile and user_profile.role == 'dcs_officer'
 
     def list(self, request, *args, **kwargs):
-        """List foster families"""
-        user_profile = getattr(request.user, 'profile', None)
-        # Both DCS Officer and Orphanage Admin can view
+        """List foster families - DCS sees all, Orphanage Admin sees approved only"""
+        user_profile = get_user_profile(request.user)
+        # Both DCS Officer and Orphanage Admin can view (but get_queryset filters appropriately)
         if not (user_profile and user_profile.role in ['dcs_officer', 'orphanage_admin']):
             raise PermissionDenied("Only DCS Officer and Orphanage Admin can view foster families")
         return super().list(request, *args, **kwargs)
 
     def retrieve(self, request, *args, **kwargs):
-        """Get foster family details"""
-        user_profile = getattr(request.user, 'profile', None)
+        """Get foster family details - DCS sees all, Orphanage Admin sees approved only"""
+        user_profile = get_user_profile(request.user)
         if not (user_profile and user_profile.role in ['dcs_officer', 'orphanage_admin']):
             raise PermissionDenied("Only DCS Officer and Orphanage Admin can view foster families")
         return super().retrieve(request, *args, **kwargs)
 
     def perform_create(self, serializer):
         if not self.is_authorized_to_manage(self.request.user):
-            raise PermissionDenied("Only DCS Officer and Orphanage Admin can create foster families")
+            raise PermissionDenied("⛔ Only DCS Officer can create foster families")
         serializer.save()
-        
-        # Create notification for DCS officers
-        from accounts.models import UserProfile
-        dcs_officers = UserProfile.objects.filter(role='dcs_officer').values_list('user_id', flat=True)
-        if dcs_officers:
-            notification_message = f"New foster family registered: {serializer.instance.family_name}"
-            for officer_id in dcs_officers:
-                Notification.objects.create(
-                    recipient_id=officer_id,
-                    message=notification_message,
-                    sent_at=timezone.now()
-                )
 
     def perform_update(self, serializer):
         if not self.is_authorized_to_manage(self.request.user):
-            raise PermissionDenied("Only DCS Officer and Orphanage Admin can update foster families")
+            raise PermissionDenied("⛔ Only DCS Officer can update foster families")
         serializer.save()
 
     def perform_destroy(self, instance):
         if not self.is_authorized_to_manage(self.request.user):
-            raise PermissionDenied("Only DCS Officer and Orphanage Admin can delete foster families")
+            raise PermissionDenied("⛔ Only DCS Officer can delete foster families")
         instance.delete()
 
     @action(detail=True, methods=['post'])
     def approve(self, request, pk=None):
         """Approve a foster family"""
         family = self.get_object()
-        user_profile = getattr(request.user, 'profile', None)
+        user_profile = get_user_profile(request.user)
         if not (user_profile and user_profile.role == 'dcs_officer'):
             raise PermissionDenied("Only DCS Officer can approve foster families")
         
@@ -96,15 +85,12 @@ class FosterFamilyViewSet(viewsets.ModelViewSet):
         family.approved_date = timezone.now().date()
         family.save()
         
-        # Notify orphanage admins of approval
-        from accounts.models import UserProfile
-        admins = UserProfile.objects.filter(role='orphanage_admin').values_list('user_id', flat=True)
-        for admin_id in admins:
-            Notification.objects.create(
-                recipient_id=admin_id,
-                message=f"Foster family APPROVED: {family.family_name}",
-                sent_at=timezone.now()
-            )
+        # Notify the DCS officer who approved it (for their records)
+        Notification.objects.create(
+            recipient=request.user,
+            message=f"✓ Foster family APPROVED: {family.family_name}",
+            sent_at=timezone.now()
+        )
         
         return Response(
             {'status': 'Family approved', 'family': FosterFamilySerializer(family).data},
@@ -115,7 +101,7 @@ class FosterFamilyViewSet(viewsets.ModelViewSet):
     def reject(self, request, pk=None):
         """Reject a foster family"""
         family = self.get_object()
-        user_profile = getattr(request.user, 'profile', None)
+        user_profile = get_user_profile(request.user)
         if not (user_profile and user_profile.role == 'dcs_officer'):
             raise PermissionDenied("Only DCS Officer can reject foster families")
         
@@ -137,7 +123,7 @@ class PlacementRequestViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         """Filter placement requests based on user role"""
         queryset = self.queryset
-        user_profile = getattr(self.request.user, 'profile', None)
+        user_profile = get_user_profile(self.request.user)
         
         # Orphanage admin can see only their own children's placement requests
         if user_profile and user_profile.role == 'orphanage_admin':
@@ -159,14 +145,14 @@ class PlacementRequestViewSet(viewsets.ModelViewSet):
         return queryset
 
     def perform_create(self, serializer):
-        user_profile = getattr(self.request.user, 'profile', None)
+        user_profile = get_user_profile(self.request.user)
         if not (user_profile and user_profile.role == 'orphanage_admin'):
             raise PermissionDenied("Only Orphanage Admin can create placement requests")
         serializer.save(requested_by=self.request.user)
 
     def perform_update(self, serializer):
         instance = serializer.save()
-        user_profile = getattr(self.request.user, 'profile', None)
+        user_profile = get_user_profile(self.request.user)
         # DCS Officer approves/rejects requests
         if instance.status in ('Approved', 'Rejected') and not instance.reviewed_by:
             if not (user_profile and user_profile.role == 'dcs_officer'):
@@ -179,8 +165,20 @@ class PlacementRequestViewSet(viewsets.ModelViewSet):
     def approve(self, request, pk=None):
         """Approve a placement request"""
         placement = self.get_object()
-        user_profile = getattr(request.user, 'profile', None)
-        if not (user_profile and user_profile.role == 'dcs_officer'):
+        
+        # Safely access user profile - it may not be eagerly loaded
+        try:
+            user_profile = request.user.profile
+        except Exception:
+            # If profile doesn't exist, try to get it from database
+            from accounts.models import UserProfile
+            try:
+                user_profile = UserProfile.objects.get(user=request.user)
+            except UserProfile.DoesNotExist:
+                user_profile = None
+        
+        # Check if user is DCS officer
+        if not user_profile or user_profile.role != 'dcs_officer':
             raise PermissionDenied("Only DCS Officer can approve placements")
         
         # Check if request is in a state that can be approved
@@ -192,10 +190,32 @@ class PlacementRequestViewSet(viewsets.ModelViewSet):
         placement.reviewed_date = timezone.now()
         placement.save()
         
+        # Create PlacementHistory record when placement is approved
+        placement_date = request.data.get('placement_date')
+        if not placement_date:
+            placement_date = timezone.now().date()
+        
+        # Check if a placement history already exists for this child-family pair
+        existing_placement = PlacementHistory.objects.filter(
+            child=placement.child,
+            family=placement.family,
+            end_date__isnull=True
+        ).first()
+        
+        # Only create if no active placement exists
+        if not existing_placement:
+            PlacementHistory.objects.create(
+                child=placement.child,
+                family=placement.family,
+                placed_by=request.user,
+                placement_date=placement_date,
+                notes=f"Auto-created from approved placement request {placement.id}"
+            )
+        
         # Create notification for orphanage admin who submitted the request
         if placement.requested_by:
             notification_message = (
-                f"Placement request APPROVED: "
+                f"✓ Placement request APPROVED: "
                 f"{placement.child.first_name} {placement.child.last_name} "
                 f"has been approved for placement with {placement.family.family_name}. "
                 f"Review notes: {placement.review_notes or 'None'}"
@@ -206,6 +226,16 @@ class PlacementRequestViewSet(viewsets.ModelViewSet):
                 sent_at=timezone.now()
             )
         
+        # Create notification for DCS officer who approved
+        Notification.objects.create(
+            recipient=request.user,
+            message=(
+                f"✓ You approved placement: {placement.child.first_name} {placement.child.last_name} "
+                f"→ {placement.family.family_name}"
+            ),
+            sent_at=timezone.now()
+        )
+        
         return Response(
             {'status': 'Placement approved', 'placement': PlacementRequestSerializer(placement).data},
             status=status.HTTP_200_OK
@@ -215,8 +245,20 @@ class PlacementRequestViewSet(viewsets.ModelViewSet):
     def reject(self, request, pk=None):
         """Reject a placement request"""
         placement = self.get_object()
-        user_profile = getattr(request.user, 'profile', None)
-        if not (user_profile and user_profile.role == 'dcs_officer'):
+        
+        # Safely access user profile - it may not be eagerly loaded
+        try:
+            user_profile = request.user.profile
+        except Exception:
+            # If profile doesn't exist, try to get it from database
+            from accounts.models import UserProfile
+            try:
+                user_profile = UserProfile.objects.get(user=request.user)
+            except UserProfile.DoesNotExist:
+                user_profile = None
+        
+        # Check if user is DCS officer
+        if not user_profile or user_profile.role != 'dcs_officer':
             raise PermissionDenied("Only DCS Officer can reject placements")
         
         # Check if request is in a state that can be rejected
@@ -232,7 +274,7 @@ class PlacementRequestViewSet(viewsets.ModelViewSet):
         # Create notification for orphanage admin who submitted the request
         if placement.requested_by:
             notification_message = (
-                f"Placement request REJECTED: "
+                f"✗ Placement request REJECTED: "
                 f"The placement request for {placement.child.first_name} {placement.child.last_name} "
                 f"with {placement.family.family_name} has been rejected. "
                 f"Reason: {placement.review_notes or 'No reason provided'}"
@@ -243,6 +285,16 @@ class PlacementRequestViewSet(viewsets.ModelViewSet):
                 sent_at=timezone.now()
             )
         
+        # Create notification for DCS officer who rejected
+        Notification.objects.create(
+            recipient=request.user,
+            message=(
+                f"✗ You rejected placement request: {placement.child.first_name} {placement.child.last_name} "
+                f"(Reason: {placement.review_notes or 'Not specified'})"
+            ),
+            sent_at=timezone.now()
+        )
+        
         return Response(
             {'status': 'Placement rejected', 'placement': PlacementRequestSerializer(placement).data},
             status=status.HTTP_200_OK
@@ -252,7 +304,7 @@ class PlacementRequestViewSet(viewsets.ModelViewSet):
     def submit_to_dcs(self, request, pk=None):
         """Submit placement request with supporting documents to DCS for review"""
         placement = self.get_object()
-        user_profile = getattr(request.user, 'profile', None)
+        user_profile = get_user_profile(request.user)
         
         # Only orphanage admin can submit to DCS
         if not (user_profile and user_profile.role == 'orphanage_admin'):
@@ -276,6 +328,21 @@ class PlacementRequestViewSet(viewsets.ModelViewSet):
         placement.submitted_to_dcs_date = timezone.now()
         placement.save()
         
+        # Notify DCS officers that a placement needs review
+        from accounts.models import UserProfile
+        dcs_officers = UserProfile.objects.filter(role='dcs_officer').values_list('user', flat=True)[:1]
+        if dcs_officers:
+            from django.contrib.auth.models import User
+            officer = User.objects.get(id=dcs_officers[0])
+            Notification.objects.create(
+                recipient=officer,
+                message=(
+                    f"📋 Placement request submitted for review: {placement.child.first_name} {placement.child.last_name} "
+                    f"→ {placement.family.family_name}"
+                ),
+                sent_at=timezone.now()
+            )
+        
         return Response(
             {'status': 'Request submitted to DCS', 'placement': PlacementRequestSerializer(placement).data},
             status=status.HTTP_200_OK
@@ -285,7 +352,7 @@ class PlacementRequestViewSet(viewsets.ModelViewSet):
     def upload_document(self, request, pk=None):
         """Upload supporting document to a placement request"""
         placement = self.get_object()
-        user_profile = getattr(request.user, 'profile', None)
+        user_profile = get_user_profile(request.user)
         
         # Only orphanage admin or DCS officer can upload documents
         if not (user_profile and user_profile.role in ['orphanage_admin', 'dcs_officer']):
@@ -307,7 +374,7 @@ class PlacementHistoryViewSet(viewsets.ModelViewSet):
     @staticmethod
     def is_authorized_to_manage(user):
         """Check if user can manage placement history (Orphanage Admin or DCS Officer)"""
-        user_profile = getattr(user, 'profile', None)
+        user_profile = get_user_profile(user)
         return user_profile and user_profile.role in ['orphanage_admin', 'dcs_officer']
 
     def perform_create(self, serializer):
@@ -369,13 +436,13 @@ class PlacementDocumentViewSet(viewsets.ModelViewSet):
         return queryset
 
     def perform_create(self, serializer):
-        user_profile = getattr(self.request.user, 'profile', None)
+        user_profile = get_user_profile(self.request.user)
         if not (user_profile and user_profile.role in ['orphanage_admin', 'dcs_officer']):
             raise PermissionDenied("Only Orphanage Admin or DCS Officer can upload documents")
         serializer.save(uploaded_by=self.request.user)
 
     def perform_destroy(self, instance):
-        user_profile = getattr(self.request.user, 'profile', None)
+        user_profile = get_user_profile(self.request.user)
         if not (user_profile and user_profile.role in ['orphanage_admin', 'dcs_officer']):
             raise PermissionDenied("Only Orphanage Admin or DCS Officer can delete documents")
         instance.delete()
@@ -389,7 +456,7 @@ class AdoptionApplicationViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         """Filter adoption applications based on user role"""
-        user_profile = getattr(self.request.user, 'profile', None)
+        user_profile = get_user_profile(self.request.user)
         
         # DCS officers see all applications
         if user_profile and user_profile.role == 'dcs_officer':
@@ -405,7 +472,7 @@ class AdoptionApplicationViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         from accounts.models import UserProfile
-        user_profile = getattr(self.request.user, 'profile', None)
+        user_profile = get_user_profile(self.request.user)
         
         # Only orphanage admin and DCS officer can create
         if not (user_profile and user_profile.role in ['orphanage_admin', 'dcs_officer']):
@@ -414,31 +481,46 @@ class AdoptionApplicationViewSet(viewsets.ModelViewSet):
         serializer.save(created_by=self.request.user)
         
         # Create notification for creator
-        notification_message = f"You created adoption application for {serializer.instance.child.first_name}"
+        notification_message = f"📝 Adoption application created for {serializer.instance.child.first_name}"
         Notification.objects.create(
             recipient=self.request.user,
             message=notification_message,
             sent_at=timezone.now()
         )
-        
-        # Notify all DCS officers if created by orphanage admin
-        if user_profile.role == 'orphanage_admin':
-            dcs_officers = UserProfile.objects.filter(role='dcs_officer').values_list('user', flat=True)
-            for officer_id in dcs_officers:
-                from django.contrib.auth.models import User
-                officer = User.objects.get(id=officer_id)
-                Notification.objects.create(
-                    recipient=officer,
-                    message=f"New adoption application submitted for {serializer.instance.child.first_name} by {user_profile.orphanage.name}",
-                    sent_at=timezone.now()
-                )
 
+    def perform_update(self, serializer):
+        """Orphanage admins can only edit draft applications"""
+        user_profile = get_user_profile(self.request.user)
+        application = self.get_object()
+        
+        # DCS officers can edit all applications
+        if user_profile and user_profile.role == 'dcs_officer':
+            serializer.save()
+            return
+        
+        # Orphanage admins can only edit draft applications they created
+        if user_profile and user_profile.role == 'orphanage_admin':
+            if application.status != 'Draft':
+                raise PermissionDenied("⛔ Orphanage Admin can only edit draft adoption applications")
+            if application.created_by != self.request.user:
+                raise PermissionDenied("⛔ You can only edit your own adoption applications")
+            serializer.save()
+            return
+        
+        raise PermissionDenied("You don't have permission to edit adoption applications")
+
+    def perform_destroy(self, instance):
+        """Only DCS officers can delete adoption applications"""
+        user_profile = get_user_profile(self.request.user)
+        if not (user_profile and user_profile.role == 'dcs_officer'):
+            raise PermissionDenied("Only DCS Officer can delete adoption applications")
+        instance.delete()
     @action(detail=True, methods=['post'])
     def submit(self, request, pk=None):
         """Submit adoption application for review"""
         from accounts.models import UserProfile
         application = self.get_object()
-        user_profile = getattr(request.user, 'profile', None)
+        user_profile = get_user_profile(request.user)
         
         # Only creator or DCS officer can submit
         if not (request.user == application.created_by or (user_profile and user_profile.role == 'dcs_officer')):
@@ -457,19 +539,19 @@ class AdoptionApplicationViewSet(viewsets.ModelViewSet):
         # Notify the creator
         Notification.objects.create(
             recipient=application.created_by,
-            message=f"Adoption application for {application.child.first_name} has been submitted for DCS review",
+            message=f"✓ Adoption application for {application.child.first_name} has been submitted for DCS review",
             sent_at=timezone.now()
         )
         
-        # Notify all DCS officers
-        dcs_officers = UserProfile.objects.filter(role='dcs_officer').values_list('user', flat=True)
-        for officer_id in dcs_officers:
+        # Notify first available DCS officer (or assigned DCS officer if system supports assignment)
+        dcs_officers = UserProfile.objects.filter(role='dcs_officer').values_list('user', flat=True)[:1]
+        if dcs_officers:
             from django.contrib.auth.models import User
-            officer = User.objects.get(id=officer_id)
+            officer = User.objects.get(id=dcs_officers[0])
             if officer != application.created_by:  # Don't duplicate notification
                 Notification.objects.create(
                     recipient=officer,
-                    message=f"Adoption application submitted for {application.child.first_name} - Review needed",
+                    message=f"📋 Adoption application submitted for {application.child.first_name} - Review needed",
                     sent_at=timezone.now()
                 )
         
@@ -482,7 +564,7 @@ class AdoptionApplicationViewSet(viewsets.ModelViewSet):
     def approve(self, request, pk=None):
         """Approve adoption application"""
         application = self.get_object()
-        user_profile = getattr(request.user, 'profile', None)
+        user_profile = get_user_profile(request.user)
         
         if not (user_profile and user_profile.role == 'dcs_officer'):
             raise PermissionDenied("Only DCS Officer can approve adoption applications")
@@ -501,22 +583,12 @@ class AdoptionApplicationViewSet(viewsets.ModelViewSet):
                 sent_at=timezone.now()
             )
         
-        # Notify orphanage admin if created by orphanage admin
-        if application.child.orphanage:
-            from accounts.models import UserProfile
-            orphanage_admins = UserProfile.objects.filter(
-                role='orphanage_admin',
-                orphanage=application.child.orphanage
-            ).values_list('user', flat=True)
-            for admin_id in orphanage_admins:
-                from django.contrib.auth.models import User
-                admin = User.objects.get(id=admin_id)
-                if admin != application.created_by:
-                    Notification.objects.create(
-                        recipient=admin,
-                        message=f"Adoption application APPROVED for {application.child.first_name}",
-                        sent_at=timezone.now()
-                    )
+        # Notify the approving DCS officer
+        Notification.objects.create(
+            recipient=request.user,
+            message=f"✓ Adoption application APPROVED for {application.child.first_name}",
+            sent_at=timezone.now()
+        )
         
         return Response(
             {'status': 'Application approved', 'application': AdoptionApplicationSerializer(application).data},
@@ -528,7 +600,7 @@ class AdoptionApplicationViewSet(viewsets.ModelViewSet):
         """Reject adoption application"""
         from accounts.models import UserProfile
         application = self.get_object()
-        user_profile = getattr(request.user, 'profile', None)
+        user_profile = get_user_profile(request.user)
         
         if not (user_profile and user_profile.role == 'dcs_officer'):
             raise PermissionDenied("Only DCS Officer can reject adoption applications")
@@ -547,21 +619,12 @@ class AdoptionApplicationViewSet(viewsets.ModelViewSet):
                 sent_at=timezone.now()
             )
         
-        # Notify orphanage admin if created by orphanage admin
-        if application.child.orphanage:
-            orphanage_admins = UserProfile.objects.filter(
-                role='orphanage_admin',
-                orphanage=application.child.orphanage
-            ).values_list('user', flat=True)
-            for admin_id in orphanage_admins:
-                from django.contrib.auth.models import User
-                admin = User.objects.get(id=admin_id)
-                if admin != application.created_by:
-                    Notification.objects.create(
-                        recipient=admin,
-                        message=f"Adoption application REJECTED for {application.child.first_name}",
-                        sent_at=timezone.now()
-                    )
+        # Notify the rejecting DCS officer
+        Notification.objects.create(
+            recipient=request.user,
+            message=f"✗ Adoption application REJECTED for {application.child.first_name}",
+            sent_at=timezone.now()
+        )
         
         return Response(
             {'status': 'Application rejected', 'application': AdoptionApplicationSerializer(application).data},
@@ -573,7 +636,7 @@ class AdoptionApplicationViewSet(viewsets.ModelViewSet):
         """Finalize adoption - mark application as completed and create adoption history record"""
         from ChildRegistration.models import Child
         application = self.get_object()
-        user_profile = getattr(request.user, 'profile', None)
+        user_profile = get_user_profile(request.user)
         
         if not (user_profile and user_profile.role == 'dcs_officer'):
             raise PermissionDenied("Only DCS Officer can finalize adoptions")
@@ -654,7 +717,7 @@ class AdoptionApplicationViewSet(viewsets.ModelViewSet):
     def upload_document(self, request, pk=None):
         """Upload supporting document to adoption application"""
         application = self.get_object()
-        user_profile = getattr(request.user, 'profile', None)
+        user_profile = get_user_profile(request.user)
         
         if not (user_profile and user_profile.role in ['orphanage_admin', 'dcs_officer']):
             raise PermissionDenied("Only Orphanage Admin or DCS Officer can upload documents")
@@ -674,13 +737,13 @@ class AdoptionDocumentViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
     def perform_create(self, serializer):
-        user_profile = getattr(self.request.user, 'profile', None)
+        user_profile = get_user_profile(self.request.user)
         if not (user_profile and user_profile.role in ['orphanage_admin', 'dcs_officer']):
             raise PermissionDenied("Only Orphanage Admin or DCS Officer can upload documents")
         serializer.save(uploaded_by=self.request.user)
 
     def perform_destroy(self, instance):
-        user_profile = getattr(self.request.user, 'profile', None)
+        user_profile = get_user_profile(self.request.user)
         if not (user_profile and user_profile.role in ['orphanage_admin', 'dcs_officer']):
             raise PermissionDenied("Only Orphanage Admin or DCS Officer can delete documents")
         instance.delete()
@@ -694,7 +757,7 @@ class AdoptionHistoryViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         """Filter adoption histories based on user role"""
-        user_profile = getattr(self.request.user, 'profile', None)
+        user_profile = get_user_profile(self.request.user)
         
         # DCS officers and orphanage admins can view
         if user_profile and user_profile.role in ['dcs_officer', 'orphanage_admin']:
@@ -706,7 +769,7 @@ class AdoptionHistoryViewSet(viewsets.ModelViewSet):
         return AdoptionHistory.objects.none()
 
     def perform_create(self, serializer):
-        user_profile = getattr(self.request.user, 'profile', None)
+        user_profile = get_user_profile(self.request.user)
         if not (user_profile and user_profile.role == 'dcs_officer'):
             raise PermissionDenied("Only DCS Officer can finalize adoptions")
         serializer.save(finalized_by=self.request.user)

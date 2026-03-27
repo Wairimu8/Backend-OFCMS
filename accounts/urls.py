@@ -8,7 +8,6 @@ app_name = 'accounts'
 router = DefaultRouter()
 router.register(r'users', views.UserViewSet, basename='users')
 router.register(r'profiles', views.UserProfileViewSet, basename='profiles')
-router.register(r'orphanages', views.OrphanageViewSet, basename='orphanages')
 
 urlpatterns = [
     path('', include(router.urls)),

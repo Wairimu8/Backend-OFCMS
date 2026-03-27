@@ -30,18 +30,40 @@ class PlacementDocumentSerializer(serializers.ModelSerializer):
 class FosterFamilySerializer(serializers.ModelSerializer):
     approved_by_name = serializers.CharField(source='approved_by.get_full_name', read_only=True)
     placement_count = serializers.SerializerMethodField()
+    active_placements = serializers.SerializerMethodField()
     
     class Meta:
         model = FosterFamily
         fields = [
             'id', 'family_name', 'address', 'phone', 'email', 'primary_contact',
             'approved', 'approved_by', 'approved_by_name', 'approved_date',
-            'placement_count'
+            'placement_count', 'active_placements'
         ]
     
     def get_placement_count(self, obj):
         """Get count of active placements"""
         return obj.placement_history.filter(end_date__isnull=True).count()
+    
+    def get_active_placements(self, obj):
+        """Get list of active placements with child details"""
+        active_placements = obj.placement_history.filter(end_date__isnull=True).select_related('child')
+        placement_data = []
+        for placement in active_placements:
+            placement_data.append({
+                'id': placement.id,
+                'child': placement.child.id,
+                'child_name': f"{placement.child.first_name} {placement.child.last_name}",
+                'child_details': {
+                    'id': placement.child.id,
+                    'first_name': placement.child.first_name,
+                    'last_name': placement.child.last_name,
+                    'registration_number': placement.child.registration_number,
+                    'date_of_birth': placement.child.date_of_birth,
+                    'status': placement.child.status,
+                },
+                'placement_date': placement.placement_date,
+            })
+        return placement_data
 
 
 class PlacementRequestSerializer(serializers.ModelSerializer):

@@ -1,10 +1,11 @@
 from rest_framework import viewsets, permissions, status
-from .models import FollowUpVisit, WelfareAssessment, SocialWorkerAssignment, CaseNote
-from .serializers import FollowUpVisitSerializer, WelfareAssessmentSerializer, SocialWorkerAssignmentSerializer, CaseNoteSerializer
+from .models import FollowUpVisit, WelfareAssessment, SocialWorkerAssignment, CaseNote, CaseRisk, CaseAccessLog
+from .serializers import FollowUpVisitSerializer, WelfareAssessmentSerializer, SocialWorkerAssignmentSerializer, CaseNoteSerializer, CaseRiskSerializer, CaseAccessLogSerializer
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import PermissionDenied
 from django.utils import timezone
+from django.contrib.auth.models import User
 from ChildPlacement.models import Child
 from accounts.permissions import user_has_role, get_user_profile
 import logging
@@ -31,16 +32,25 @@ class SocialWorkerAssignmentViewSet(viewsets.ModelViewSet):
         return SocialWorkerAssignment.objects.none()
 
     def perform_create(self, serializer):
-        if not user_has_role(self.request.user, 'dcs_officer'):
-            user_profile = get_user_profile(self.request.user)
+        user_profile = get_user_profile(self.request.user)
+        has_role = user_has_role(self.request.user, 'dcs_officer')
+        
+        logger.info(f"Assignment creation attempt - User: {self.request.user.username}, Profile: {user_profile}, Role: {user_profile.role if user_profile else 'None'}, Has DCS Role: {has_role}")
+        
+        if not has_role:
             role = user_profile.role if user_profile else 'unknown'
             logger.warning(f"User {self.request.user.username} (role: {role}) attempted to create assignment without permission")
             raise PermissionDenied("Only DCS Officer can assign social workers")
+        
         serializer.save(assigned_by=self.request.user)
 
     def perform_update(self, serializer):
-        if not user_has_role(self.request.user, 'dcs_officer'):
-            user_profile = get_user_profile(self.request.user)
+        user_profile = get_user_profile(self.request.user)
+        has_role = user_has_role(self.request.user, 'dcs_officer')
+        
+        logger.info(f"Assignment update attempt - User: {self.request.user.username}, Profile: {user_profile}, Role: {user_profile.role if user_profile else 'None'}, Has DCS Role: {has_role}")
+        
+        if not has_role:
             role = user_profile.role if user_profile else 'unknown'
             logger.warning(f"User {self.request.user.username} (role: {role}) attempted to update assignment without permission")
             raise PermissionDenied("Only DCS Officer can update assignments")
@@ -162,26 +172,27 @@ class FollowUpVisitViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def mark_completed(self, request, pk=None):
+        """Mark a follow-up visit as completed - ONLY social workers can do this"""
         visit = self.get_object()
         user_profile = get_user_profile(request.user)
         
-        # Check if social worker is assigned to this case
-        if user_profile and user_profile.role == 'social_worker':
-            assignment = SocialWorkerAssignment.objects.filter(
-                child=visit.child,
-                social_worker=request.user,
-                is_active=True
-            ).exists()
-            if not assignment:
-                logger.warning(f"User {request.user.username} attempted to mark complete visit for unassigned case")
-                raise PermissionDenied("You can only mark complete visits for your assigned cases")
+        # Only social workers can mark visits complete
+        if not (user_profile and user_profile.role == 'social_worker'):
+            logger.warning(f"User {request.user.username} (role: {user_profile.role if user_profile else 'unknown'}) attempted to mark visit complete - DCS officers cannot do this")
+            raise PermissionDenied("Only Social Workers can mark visits as complete")
         
-        allowed_roles = ['social_worker', 'dcs_officer']
-        if not (request.user.is_staff or user_has_role(request.user, allowed_roles)):
-            logger.warning(f"User {request.user.username} attempted to mark visit complete without permission")
-            raise PermissionDenied("Only Social Worker or DCS Officer can mark visit complete")
+        # Social worker must be assigned to this case
+        assignment = SocialWorkerAssignment.objects.filter(
+            child=visit.child,
+            social_worker=request.user,
+            is_active=True
+        ).exists()
+        if not assignment:
+            logger.warning(f"User {request.user.username} attempted to mark complete visit for unassigned case")
+            raise PermissionDenied("You can only mark complete visits for your assigned cases")
         
         visit.status = 'Completed'
+        visit.social_worker = request.user  # Set the social worker if not already set
         visit.completed_date = timezone.now().date()
         visit.save()
         return Response(FollowUpVisitSerializer(visit).data, status=status.HTTP_200_OK)
@@ -237,3 +248,108 @@ class WelfareAssessmentViewSet(viewsets.ModelViewSet):
                 raise PermissionDenied("Visit not found")
         
         serializer.save(assessor=self.request.user)
+
+
+class CaseRiskViewSet(viewsets.ModelViewSet):
+    """ViewSet for managing identified risks in child cases"""
+    queryset = CaseRisk.objects.select_related('child', 'created_by').all()
+    serializer_class = CaseRiskSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        """Filter risks based on user role and assignment"""
+        queryset = self.queryset
+        user_profile = get_user_profile(self.request.user)
+        
+        # DCS officers see all risks
+        if user_profile and user_profile.role == 'dcs_officer':
+            return queryset
+        
+        # Social workers see risks only for their assigned cases
+        if user_profile and user_profile.role == 'social_worker':
+            assigned_children = SocialWorkerAssignment.objects.filter(
+                social_worker=self.request.user,
+                is_active=True
+            ).values_list('child_id', flat=True)
+            return queryset.filter(child_id__in=assigned_children)
+        
+        return CaseRisk.objects.none()
+
+    def perform_create(self, serializer):
+        """Only social workers and DCS officers can flag risks"""
+        user_profile = get_user_profile(self.request.user)
+        
+        if not (user_profile and user_profile.role in ['social_worker', 'dcs_officer']):
+            logger.warning(f"User {self.request.user.username} attempted to flag risk without permission")
+            raise PermissionDenied("Only Social Workers or DCS Officers can flag risks")
+        
+        # Social workers can only flag risks for their assigned cases
+        if user_profile and user_profile.role == 'social_worker':
+            child_id = self.request.data.get('child')
+            try:
+                assignment = SocialWorkerAssignment.objects.filter(
+                    child_id=child_id,
+                    social_worker=self.request.user,
+                    is_active=True
+                ).exists()
+                if not assignment:
+                    logger.warning(f"User {self.request.user.username} attempted to flag risk for unassigned case")
+                    raise PermissionDenied("You can only flag risks for your assigned cases")
+            except Exception as e:
+                logger.error(f"Error checking assignment for risk flagging: {str(e)}")
+                raise PermissionDenied("Unable to verify case assignment")
+        
+        serializer.save(created_by=self.request.user)
+        
+        # Create notification for DCS officers when critical risk is flagged
+        from notifications.models import Notification
+        if serializer.validated_data.get('risk_level') == 'Critical':
+            dcs_users = User.objects.filter(userprofile__role='dcs_officer')
+            for dcs_user in dcs_users:
+                child = serializer.validated_data.get('child')
+                Notification.objects.create(
+                    recipient=dcs_user,
+                    message=f"CRITICAL RISK FLAGGED: {serializer.validated_data.get('risk_type')} for {child.first_name} {child.last_name}",
+                    notification_type='Risk',
+                    priority_level='High',
+                    linked_case=child
+                )
+
+    def perform_update(self, serializer):
+        """Log risk status changes"""
+        instance = self.get_object()
+        old_status = instance.status
+        new_status = serializer.validated_data.get('status', old_status)
+        
+        if old_status != new_status and new_status == 'Resolved':
+            serializer.save(resolved_date=timezone.now())
+        else:
+            serializer.save()
+
+
+class CaseAccessLogViewSet(viewsets.ReadOnlyModelViewSet):
+    """ViewSet for viewing case access audit logs - read-only for compliance"""
+    queryset = CaseAccessLog.objects.select_related('user', 'child').all()
+    serializer_class = CaseAccessLogSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        """Filter access logs based on user role and assignment"""
+        queryset = self.queryset
+        user_profile = get_user_profile(self.request.user)
+        
+        # DCS officers see all access logs
+        if user_profile and user_profile.role == 'dcs_officer':
+            return queryset
+        
+        # Social workers see logs only for their assigned cases
+        if user_profile and user_profile.role == 'social_worker':
+            assigned_children = SocialWorkerAssignment.objects.filter(
+                social_worker=self.request.user,
+                is_active=True
+            ).values_list('child_id', flat=True)
+            return queryset.filter(child_id__in=assigned_children)
+        
+        # Other roles cannot view access logs
+        return CaseAccessLog.objects.none()
+

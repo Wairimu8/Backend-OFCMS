@@ -7,7 +7,7 @@ from followups.models import FollowUpVisit
 @login_required
 def reports_overview(request):
     context = {
-        'total_children': Child.objects.count(),
+        'total_children': Child.objects.exclude(status__in=['Placed', 'Adopted', 'Transferred']).count(),
         'placements': PlacementHistory.objects.count(),
         'overdue_visits': FollowUpVisit.objects.filter(status='Scheduled').count(),
     }

@@ -26,10 +26,20 @@ class UserWithProfileSerializer(serializers.ModelSerializer):
 
 class UserProfileSerializer(serializers.ModelSerializer):
     user = UserSerializer()
+    orphanage = serializers.SerializerMethodField()
 
     class Meta:
         model = UserProfile
-        fields = ('user', 'role', 'phone', 'organisation')
+        fields = ('user', 'role', 'phone', 'organisation', 'orphanage')
+
+    def get_orphanage(self, obj):
+        """Return orphanage data for orphanage admins"""
+        if obj.orphanage:
+            return {
+                'id': obj.orphanage.id,
+                'name': obj.orphanage.name,
+            }
+        return None
 
 
 class OrphanageSerializer(serializers.ModelSerializer):

@@ -9,6 +9,7 @@ def get_user_profile(user):
     """
     Safely get or create user profile.
     Handles cases where user doesn't have a profile yet.
+    Covers DRF's eager loading behavior and missing profiles.
     
     Returns: UserProfile instance or None if user not authenticated
     """
@@ -16,10 +17,15 @@ def get_user_profile(user):
         return None
     
     try:
-        # Try to get existing profile
+        # Try to get existing profile (cached if eagerly loaded)
         profile = user.profile
         return profile
-    except UserProfile.DoesNotExist:
+    except Exception:
+        # Handle any exception when accessing user.profile:
+        # - AttributeError: OneToOneField not loaded by DRF
+        # - RelatedObjectDoesNotExist: FK was accessed but instance doesn't exist
+        # - UserProfile.DoesNotExist: Profile truly doesn't exist in DB
+        
         # Create default profile if doesn't exist
         logger.warning(f"User {user.username} (ID: {user.id}) missing profile - creating default")
         profile, created = UserProfile.objects.get_or_create(

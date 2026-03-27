@@ -160,22 +160,42 @@ class OrphanageViewSet(viewsets.ModelViewSet):
         return super().create(request, *args, **kwargs)
 
     def update(self, request, *args, **kwargs):
-        """Only DCS Officers and Django admins can update orphanages"""
-        if not (request.user.is_staff or self.check_dcs_officer_permission()):
-            return Response(
-                {'detail': 'Only DCS Officer or Administrator can update orphanages'},
-                status=status.HTTP_403_FORBIDDEN
-            )
-        return super().update(request, *args, **kwargs)
+        """DCS Officers, Django admins, and orphanage admins can update their own orphanage"""
+        user_profile = getattr(request.user, 'profile', None)
+        is_orphanage_admin = user_profile and user_profile.role == 'orphanage_admin'
+        orphanage_id = kwargs.get('pk')
+        
+        # Allow if DCS Officer or Admin
+        if request.user.is_staff or self.check_dcs_officer_permission():
+            return super().update(request, *args, **kwargs)
+        
+        # Allow orphanage admin to update only their own orphanage
+        if is_orphanage_admin and user_profile.orphanage_id == int(orphanage_id):
+            return super().update(request, *args, **kwargs)
+        
+        return Response(
+            {'detail': 'You can only update your own orphanage information'},
+            status=status.HTTP_403_FORBIDDEN
+        )
 
     def partial_update(self, request, *args, **kwargs):
-        """Only DCS Officers and Django admins can partially update orphanages"""
-        if not (request.user.is_staff or self.check_dcs_officer_permission()):
-            return Response(
-                {'detail': 'Only DCS Officer or Administrator can update orphanages'},
-                status=status.HTTP_403_FORBIDDEN
-            )
-        return super().partial_update(request, *args, **kwargs)
+        """DCS Officers, Django admins, and orphanage admins can partially update their own orphanage"""
+        user_profile = getattr(request.user, 'profile', None)
+        is_orphanage_admin = user_profile and user_profile.role == 'orphanage_admin'
+        orphanage_id = kwargs.get('pk')
+        
+        # Allow if DCS Officer or Admin
+        if request.user.is_staff or self.check_dcs_officer_permission():
+            return super().partial_update(request, *args, **kwargs)
+        
+        # Allow orphanage admin to partially update only their own orphanage
+        if is_orphanage_admin and user_profile.orphanage_id == int(orphanage_id):
+            return super().partial_update(request, *args, **kwargs)
+        
+        return Response(
+            {'detail': 'You can only update your own orphanage information'},
+            status=status.HTTP_403_FORBIDDEN
+        )
 
     def destroy(self, request, *args, **kwargs):
         """Only DCS Officers and Django admins can delete orphanages"""
