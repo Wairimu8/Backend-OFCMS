@@ -36,19 +36,65 @@ class Orphanage(models.Model):
         return self.name
 
 
+class SocialWorkerRegistry(models.Model):
+    """
+    DCS-maintained registry of verified social workers.
+    Social workers must exist in this registry to create an account.
+    """
+    STATUS_CHOICES = [
+        ('Active', 'Active'),
+        ('Inactive', 'Inactive'),
+    ]
+
+    first_name = models.CharField(max_length=150)
+    last_name = models.CharField(max_length=150)
+    email = models.EmailField(unique=True)
+    staff_number = models.CharField(max_length=50, unique=True)
+    id_number = models.CharField(max_length=50, unique=True, help_text='National ID or passport number')
+    phone = models.CharField(max_length=30, blank=True, null=True)
+    assigned_orphanage = models.ForeignKey(
+        Orphanage, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='registered_social_workers',
+        help_text='Orphanage this social worker is assigned to'
+    )
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='Active')
+    is_registered = models.BooleanField(default=False, help_text='Whether a user account has been created')
+    registered_user = models.OneToOneField(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='sw_registry_entry',
+        help_text='Linked user account once registered'
+    )
+    added_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='registry_entries_added'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['last_name', 'first_name']
+        verbose_name = 'Social Worker Registry Entry'
+        verbose_name_plural = 'Social Worker Registry'
+
+    def __str__(self):
+        return f"{self.first_name} {self.last_name} ({self.staff_number})"
+
+
 class UserProfile(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='profile')
     role = models.CharField(max_length=30, choices=Role.choices, default=Role.SOCIAL_WORKER)
     phone = models.CharField(max_length=30, blank=True, null=True)
     organisation = models.CharField(max_length=200, blank=True, null=True)
-    # For orphanage admins, link them to their orphanage
-    orphanage = models.ForeignKey(Orphanage, on_delete=models.SET_NULL, null=True, blank=True, related_name='admins')
+    orphanage = models.ForeignKey(Orphanage, on_delete=models.SET_NULL, null=True, blank=True, related_name='staff')
+    staff_number = models.CharField(max_length=50, blank=True, null=True, help_text='Staff number from DCS registry')
+    id_number = models.CharField(max_length=50, blank=True, null=True, help_text='National ID or passport number')
+    is_verified = models.BooleanField(default=False, help_text='Whether this user has been verified against DCS records')
 
     def __str__(self):
         return f"{self.user.username} ({self.get_role_display()})"
     
     def get_managed_orphanage(self):
-        """Return the orphanage this user manages (if they're an orphanage admin)"""
-        if self.role == Role.ORPHANAGE_ADMIN:
+        """Return the orphanage this user is linked to (for orphanage admins and social workers)"""
+        if self.role in (Role.ORPHANAGE_ADMIN, Role.SOCIAL_WORKER):
             return self.orphanage
         return None

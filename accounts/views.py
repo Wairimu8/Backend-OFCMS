@@ -1,11 +1,16 @@
 from rest_framework import generics, permissions, status, viewsets
 from rest_framework.response import Response
 from rest_framework.authtoken.models import Token
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, action
 from django.contrib.auth import authenticate
 from django.contrib.auth.models import User
-from .serializers import UserSerializer, UserProfileSerializer, UserWithProfileSerializer, OrphanageSerializer
-from .models import UserProfile, Orphanage
+from django.db import transaction
+from .serializers import (
+    UserSerializer, UserProfileSerializer, UserWithProfileSerializer,
+    OrphanageSerializer, SocialWorkerRegistrySerializer,
+    OrphanageOnboardingSerializer, SocialWorkerRegistrationSerializer,
+)
+from .models import UserProfile, Orphanage, SocialWorkerRegistry, Role
 from .permissions import RolePermission
 
 
@@ -22,12 +27,10 @@ class UserViewSet(viewsets.ModelViewSet):
         return [permission() for permission in permission_classes]
 
     def check_dcs_officer_permission(self):
-        """Check if user is DCS Officer (System Custodian)"""
         user_profile = getattr(self.request.user, 'profile', None)
         return user_profile and user_profile.role == 'dcs_officer'
 
     def create(self, request, *args, **kwargs):
-        """DCS Officers and Django admins can create users"""
         if not (request.user.is_staff or self.check_dcs_officer_permission()):
             return Response(
                 {'detail': 'Only DCS Officer or Administrator can create user accounts'},
@@ -36,7 +39,6 @@ class UserViewSet(viewsets.ModelViewSet):
         return super().create(request, *args, **kwargs)
 
     def update(self, request, *args, **kwargs):
-        """DCS Officers and Django admins can update users"""
         if not (request.user.is_staff or self.check_dcs_officer_permission()):
             return Response(
                 {'detail': 'Only DCS Officer or Administrator can update user accounts'},
@@ -45,7 +47,6 @@ class UserViewSet(viewsets.ModelViewSet):
         return super().update(request, *args, **kwargs)
 
     def partial_update(self, request, *args, **kwargs):
-        """DCS Officers and Django admins can partially update users"""
         if not (request.user.is_staff or self.check_dcs_officer_permission()):
             return Response(
                 {'detail': 'Only DCS Officer or Administrator can update user accounts'},
@@ -54,7 +55,6 @@ class UserViewSet(viewsets.ModelViewSet):
         return super().partial_update(request, *args, **kwargs)
 
     def destroy(self, request, *args, **kwargs):
-        """DCS Officers and Django admins can delete users"""
         if not (request.user.is_staff or self.check_dcs_officer_permission()):
             return Response(
                 {'detail': 'Only DCS Officer or Administrator can delete user accounts'},
@@ -76,12 +76,10 @@ class UserProfileViewSet(viewsets.ModelViewSet):
         return [permission() for permission in permission_classes]
 
     def check_dcs_officer_permission(self):
-        """Check if user is DCS Officer (System Custodian)"""
         user_profile = getattr(self.request.user, 'profile', None)
         return user_profile and user_profile.role == 'dcs_officer'
 
     def create(self, request, *args, **kwargs):
-        """DCS Officers and Django admins can create profiles"""
         if not (request.user.is_staff or self.check_dcs_officer_permission()):
             return Response(
                 {'detail': 'Only DCS Officer or Administrator can create user profiles'},
@@ -90,7 +88,6 @@ class UserProfileViewSet(viewsets.ModelViewSet):
         return super().create(request, *args, **kwargs)
 
     def update(self, request, *args, **kwargs):
-        """DCS Officers and Django admins can update profiles"""
         if not (request.user.is_staff or self.check_dcs_officer_permission()):
             return Response(
                 {'detail': 'Only DCS Officer or Administrator can update user profiles'},
@@ -99,7 +96,6 @@ class UserProfileViewSet(viewsets.ModelViewSet):
         return super().update(request, *args, **kwargs)
 
     def partial_update(self, request, *args, **kwargs):
-        """DCS Officers and Django admins can partially update profiles"""
         if not (request.user.is_staff or self.check_dcs_officer_permission()):
             return Response(
                 {'detail': 'Only DCS Officer or Administrator can update user profiles'},
@@ -108,7 +104,6 @@ class UserProfileViewSet(viewsets.ModelViewSet):
         return super().partial_update(request, *args, **kwargs)
 
     def destroy(self, request, *args, **kwargs):
-        """DCS Officers and Django admins can delete profiles"""
         if not (request.user.is_staff or self.check_dcs_officer_permission()):
             return Response(
                 {'detail': 'Only DCS Officer or Administrator can delete user profiles'},
@@ -118,18 +113,16 @@ class UserProfileViewSet(viewsets.ModelViewSet):
 
 
 class OrphanageViewSet(viewsets.ModelViewSet):
-    """ViewSet for managing orphanages - DCS Officers only"""
+    """ViewSet for managing orphanages - DCS Officers only for create/delete"""
     queryset = Orphanage.objects.all()
     serializer_class = OrphanageSerializer
     permission_classes = [permissions.IsAuthenticated]
 
     def check_dcs_officer_permission(self):
-        """Check if user is DCS Officer (System Custodian)"""
         user_profile = getattr(self.request.user, 'profile', None)
         return user_profile and user_profile.role == 'dcs_officer'
 
     def list(self, request, *args, **kwargs):
-        """DCS Officers and Orphanage Admins can view orphanages"""
         user_profile = getattr(request.user, 'profile', None)
         if not (request.user.is_staff or self.check_dcs_officer_permission() or 
                 (user_profile and user_profile.role == 'orphanage_admin')):
@@ -140,7 +133,6 @@ class OrphanageViewSet(viewsets.ModelViewSet):
         return super().list(request, *args, **kwargs)
 
     def retrieve(self, request, *args, **kwargs):
-        """DCS Officers and Orphanage Admins can retrieve orphanage details"""
         user_profile = getattr(request.user, 'profile', None)
         if not (request.user.is_staff or self.check_dcs_officer_permission() or 
                 (user_profile and user_profile.role == 'orphanage_admin')):
@@ -151,7 +143,6 @@ class OrphanageViewSet(viewsets.ModelViewSet):
         return super().retrieve(request, *args, **kwargs)
 
     def create(self, request, *args, **kwargs):
-        """Only DCS Officers and Django admins can create orphanages"""
         if not (request.user.is_staff or self.check_dcs_officer_permission()):
             return Response(
                 {'detail': 'Only DCS Officer or Administrator can create orphanages'},
@@ -160,16 +151,13 @@ class OrphanageViewSet(viewsets.ModelViewSet):
         return super().create(request, *args, **kwargs)
 
     def update(self, request, *args, **kwargs):
-        """DCS Officers, Django admins, and orphanage admins can update their own orphanage"""
         user_profile = getattr(request.user, 'profile', None)
         is_orphanage_admin = user_profile and user_profile.role == 'orphanage_admin'
         orphanage_id = kwargs.get('pk')
         
-        # Allow if DCS Officer or Admin
         if request.user.is_staff or self.check_dcs_officer_permission():
             return super().update(request, *args, **kwargs)
         
-        # Allow orphanage admin to update only their own orphanage
         if is_orphanage_admin and user_profile.orphanage_id == int(orphanage_id):
             return super().update(request, *args, **kwargs)
         
@@ -179,16 +167,13 @@ class OrphanageViewSet(viewsets.ModelViewSet):
         )
 
     def partial_update(self, request, *args, **kwargs):
-        """DCS Officers, Django admins, and orphanage admins can partially update their own orphanage"""
         user_profile = getattr(request.user, 'profile', None)
         is_orphanage_admin = user_profile and user_profile.role == 'orphanage_admin'
         orphanage_id = kwargs.get('pk')
         
-        # Allow if DCS Officer or Admin
         if request.user.is_staff or self.check_dcs_officer_permission():
             return super().partial_update(request, *args, **kwargs)
         
-        # Allow orphanage admin to partially update only their own orphanage
         if is_orphanage_admin and user_profile.orphanage_id == int(orphanage_id):
             return super().partial_update(request, *args, **kwargs)
         
@@ -198,10 +183,71 @@ class OrphanageViewSet(viewsets.ModelViewSet):
         )
 
     def destroy(self, request, *args, **kwargs):
-        """Only DCS Officers and Django admins can delete orphanages"""
         if not (request.user.is_staff or self.check_dcs_officer_permission()):
             return Response(
                 {'detail': 'Only DCS Officer or Administrator can delete orphanages'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        return super().destroy(request, *args, **kwargs)
+
+
+class SocialWorkerRegistryViewSet(viewsets.ModelViewSet):
+    """DCS-managed registry of verified social workers."""
+    queryset = SocialWorkerRegistry.objects.select_related('assigned_orphanage', 'added_by', 'registered_user').all()
+    serializer_class = SocialWorkerRegistrySerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def check_dcs_officer_permission(self):
+        user_profile = getattr(self.request.user, 'profile', None)
+        return user_profile and user_profile.role == 'dcs_officer'
+
+    def list(self, request, *args, **kwargs):
+        if not (request.user.is_staff or self.check_dcs_officer_permission()):
+            return Response(
+                {'detail': 'Only DCS Officers can view the social worker registry'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        return super().list(request, *args, **kwargs)
+
+    def retrieve(self, request, *args, **kwargs):
+        if not (request.user.is_staff or self.check_dcs_officer_permission()):
+            return Response(
+                {'detail': 'Only DCS Officers can view registry entries'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        return super().retrieve(request, *args, **kwargs)
+
+    def create(self, request, *args, **kwargs):
+        if not (request.user.is_staff or self.check_dcs_officer_permission()):
+            return Response(
+                {'detail': 'Only DCS Officers can add social workers to the registry'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        return super().create(request, *args, **kwargs)
+
+    def perform_create(self, serializer):
+        serializer.save(added_by=self.request.user)
+
+    def update(self, request, *args, **kwargs):
+        if not (request.user.is_staff or self.check_dcs_officer_permission()):
+            return Response(
+                {'detail': 'Only DCS Officers can update registry entries'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        if not (request.user.is_staff or self.check_dcs_officer_permission()):
+            return Response(
+                {'detail': 'Only DCS Officers can update registry entries'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        return super().partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        if not (request.user.is_staff or self.check_dcs_officer_permission()):
+            return Response(
+                {'detail': 'Only DCS Officers can remove registry entries'},
                 status=status.HTTP_403_FORBIDDEN
             )
         return super().destroy(request, *args, **kwargs)
@@ -221,28 +267,99 @@ def login_view(request):
     user = authenticate(request, username=username, password=password)
     if user is not None:
         token, _ = Token.objects.get_or_create(user=user)
-        # return nested profile with role, phone etc
         return Response({'token': token.key, 'user': UserWithProfileSerializer(user).data})
     return Response({'detail': 'Invalid credentials'}, status=status.HTTP_400_BAD_REQUEST)
 
 
 @api_view(['POST'])
 @permission_classes([permissions.AllowAny])
-def register_view(request):
-    username = request.data.get('username')
-    password = request.data.get('password')
-    email = request.data.get('email')
-    first_name = request.data.get('first_name')
-    last_name = request.data.get('last_name')
-    role = request.data.get('role')
+def register_social_worker_view(request):
+    """
+    Verified social worker self-registration.
+    Validates against the DCS Social Worker Registry before creating an account.
+    """
+    serializer = SocialWorkerRegistrationSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
 
-    if not username or not password:
-        return Response({'detail': 'username and password required'}, status=status.HTTP_400_BAD_REQUEST)
+    data = serializer.validated_data
+    registry_entry = data['registry_entry']
 
-    if User.objects.filter(username=username).exists():
-        return Response({'detail': 'username taken'}, status=status.HTTP_400_BAD_REQUEST)
+    with transaction.atomic():
+        user = User.objects.create_user(
+            username=data['username'],
+            password=data['password'],
+            email=registry_entry.email,
+            first_name=registry_entry.first_name,
+            last_name=registry_entry.last_name,
+        )
+        UserProfile.objects.create(
+            user=user,
+            role=Role.SOCIAL_WORKER,
+            orphanage=registry_entry.assigned_orphanage,
+            staff_number=registry_entry.staff_number,
+            id_number=registry_entry.id_number,
+            is_verified=True,
+        )
+        registry_entry.is_registered = True
+        registry_entry.registered_user = user
+        registry_entry.save()
 
-    user = User.objects.create_user(username=username, password=password, email=email, first_name=first_name, last_name=last_name)
-    profile = UserProfile.objects.create(user=user, role=role)
-    token, _ = Token.objects.get_or_create(user=user)
-    return Response({'token': token.key, 'user': UserWithProfileSerializer(user).data})
+    return Response({
+        'message': 'Account created successfully. You can now log in.',
+        'user': UserWithProfileSerializer(user).data,
+    }, status=status.HTTP_201_CREATED)
+
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+def onboard_orphanage_view(request):
+    """
+    DCS-controlled orphanage onboarding.
+    Creates an orphanage and its administrator account in a single transaction.
+    Only DCS Officers can perform this action.
+    """
+    user_profile = getattr(request.user, 'profile', None)
+    is_dcs = user_profile and user_profile.role == 'dcs_officer'
+    if not (request.user.is_staff or is_dcs):
+        return Response(
+            {'detail': 'Only DCS Officers can onboard orphanages'},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    serializer = OrphanageOnboardingSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    data = serializer.validated_data
+
+    with transaction.atomic():
+        orphanage = Orphanage.objects.create(
+            name=data['orphanage_name'],
+            registration_number=data.get('registration_number') or None,
+            address=data.get('address', ''),
+            county=data.get('county', ''),
+            sub_county=data.get('sub_county', ''),
+            phone=data.get('orphanage_phone', ''),
+            email=data.get('orphanage_email', ''),
+            contact_person=data.get('contact_person', ''),
+            contact_phone=data.get('contact_phone', ''),
+        )
+        admin_user = User.objects.create_user(
+            username=data['admin_username'],
+            password=data['admin_password'],
+            email=data['admin_email'],
+            first_name=data['admin_first_name'],
+            last_name=data['admin_last_name'],
+        )
+        UserProfile.objects.create(
+            user=admin_user,
+            role=Role.ORPHANAGE_ADMIN,
+            orphanage=orphanage,
+            phone=data.get('admin_phone', ''),
+            id_number=data.get('admin_id_number', ''),
+            is_verified=True,
+        )
+
+    return Response({
+        'message': f'Orphanage "{orphanage.name}" onboarded successfully with admin account.',
+        'orphanage': OrphanageSerializer(orphanage).data,
+        'admin': UserWithProfileSerializer(admin_user).data,
+    }, status=status.HTTP_201_CREATED)

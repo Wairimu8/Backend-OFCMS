@@ -10,12 +10,13 @@ from rest_framework.exceptions import PermissionDenied
 from django.utils import timezone
 from django.db.models import Q, Count, F
 from datetime import timedelta, datetime
-from .models import FollowUpVisit, SocialWorkerAssignment, CaseNote
-from .serializers import FollowUpVisitSerializer, CaseNoteSerializer, SocialWorkerAssignmentSerializer
+from .models import FollowUpVisit, SocialWorkerAssignment, CaseNote, WelfareAssessment, CaseRisk
+from .serializers import FollowUpVisitSerializer, CaseNoteSerializer, SocialWorkerAssignmentSerializer, WelfareAssessmentSerializer, CaseRiskSerializer
 from notifications.models import Notification
 from ChildPlacement.models import Child
 from accounts.models import UserProfile
 from accounts.permissions import get_user_profile
+from placements.models import PlacementRequest, PlacementHistory, AdoptionHistory
 
 
 class SocialWorkerDashboardViewSet(viewsets.ViewSet):
@@ -39,8 +40,8 @@ class SocialWorkerDashboardViewSet(viewsets.ViewSet):
         
         # Assigned children
         assigned_children = Child.objects.filter(
-            socialworkerassignment__social_worker=request.user,
-            socialworkerassignment__is_active=True
+            social_worker_assignments__social_worker=request.user,
+            social_worker_assignments__is_active=True
         ).distinct()
         
         # Overdue visits for this social worker
@@ -117,8 +118,8 @@ class SocialWorkerDashboardViewSet(viewsets.ViewSet):
         today = timezone.now().date()
         
         assigned_children = Child.objects.filter(
-            socialworkerassignment__social_worker=request.user,
-            socialworkerassignment__is_active=True
+            social_worker_assignments__social_worker=request.user,
+            social_worker_assignments__is_active=True
         ).distinct().select_related('orphanage')
         
         children_data = []
@@ -188,6 +189,144 @@ class SocialWorkerDashboardViewSet(viewsets.ViewSet):
             'notifications': notifications_data
         }, status=status.HTTP_200_OK)
 
+    @action(detail=False, methods=['get'], url_path='child-case-detail/(?P<child_id>[^/.]+)')
+    def child_case_detail(self, request, child_id=None):
+        """Get comprehensive case detail for an assigned child"""
+        user_profile = get_user_profile(request.user)
+
+        if not (user_profile and user_profile.role in ['social_worker', 'dcs_officer']):
+            raise PermissionDenied("Access denied")
+
+        try:
+            child = Child.objects.select_related('orphanage').get(id=child_id)
+        except Child.DoesNotExist:
+            return Response({'error': 'Child not found'}, status=status.HTTP_404_NOT_FOUND)
+
+        # Social workers must be assigned
+        if user_profile.role == 'social_worker':
+            if not SocialWorkerAssignment.objects.filter(
+                social_worker=request.user, child=child, is_active=True
+            ).exists():
+                raise PermissionDenied("You are not assigned to this child")
+
+        today = timezone.now().date()
+
+        # Assignment info
+        assignment = SocialWorkerAssignment.objects.filter(
+            child=child, is_active=True
+        ).select_related('social_worker', 'assigned_by').first()
+
+        # Placement info
+        placement_info = None
+        active_placement = PlacementHistory.objects.filter(
+            child=child, end_date__isnull=True
+        ).select_related('family').first()
+        if active_placement:
+            placement_info = {
+                'family_name': active_placement.family.family_name,
+                'placement_date': active_placement.placement_date,
+                'status': 'Active Foster Placement',
+            }
+        else:
+            pending_request = PlacementRequest.objects.filter(
+                child=child, status__in=['Pending', 'Submitted to DCS']
+            ).select_related('family').first()
+            if pending_request:
+                placement_info = {
+                    'family_name': pending_request.family.family_name,
+                    'placement_date': None,
+                    'status': f'Pending - {pending_request.status}',
+                }
+
+        # Adoption info
+        adoption_info = None
+        try:
+            adoption = child.adoption_history
+            adoption_info = {
+                'family_name': adoption.family.family_name if adoption.family else None,
+                'finalization_date': adoption.finalization_date,
+                'court_order_number': adoption.court_order_number,
+            }
+        except Exception:
+            pass
+
+        # Visit history (all visits for this child, for the visits tab)
+        visits = FollowUpVisit.objects.filter(child=child).select_related(
+            'social_worker', 'scheduled_by'
+        ).order_by('-scheduled_date')[:20]
+
+        # Reportable visits: visits this social worker can submit a welfare report for
+        # Includes visits assigned to them OR visits for children they're assigned to
+        reportable_visits = FollowUpVisit.objects.filter(
+            child=child,
+            status__in=['Scheduled', 'Completed'],
+        ).filter(
+            Q(social_worker=request.user) | Q(social_worker__isnull=True)
+        ).select_related('social_worker', 'scheduled_by').order_by('-scheduled_date')[:20]
+
+        # Case notes
+        case_notes = CaseNote.objects.filter(child=child).select_related(
+            'created_by'
+        ).order_by('-created_date')[:20]
+
+        # Welfare assessments (via visits for this child)
+        visit_ids = FollowUpVisit.objects.filter(child=child).values_list('id', flat=True)
+        assessments = WelfareAssessment.objects.filter(
+            visit_id__in=visit_ids
+        ).select_related('assessor', 'visit').order_by('-assessment_date')[:10]
+
+        # Case risks
+        risks = CaseRisk.objects.filter(child=child).select_related(
+            'created_by'
+        ).order_by('-flagged_date')[:10]
+
+        # Overdue visits
+        overdue_count = FollowUpVisit.objects.filter(
+            child=child, status='Scheduled'
+        ).filter(
+            Q(deadline_date__lt=today) | Q(scheduled_date__lt=today, deadline_date__isnull=True)
+        ).count()
+
+        return Response({
+            'child': {
+                'id': child.id,
+                'first_name': child.first_name,
+                'last_name': child.last_name,
+                'date_of_birth': child.date_of_birth,
+                'gender': child.gender,
+                'registration_number': child.registration_number,
+                'status': child.status,
+                'orphanage_name': child.orphanage.name if child.orphanage else None,
+                'admission_date': child.admission_date,
+                'phone_number': child.phone_number,
+                'email': child.email,
+                'birth_certificate': child.birth_certificate,
+                'national_id': child.national_id,
+                'emergency_contact_name': child.emergency_contact_name,
+                'emergency_contact_phone': child.emergency_contact_phone,
+            },
+            'assignment': {
+                'id': assignment.id,
+                'assigned_date': assignment.assigned_date,
+                'assigned_by': f"{assignment.assigned_by.first_name} {assignment.assigned_by.last_name}".strip() if assignment and assignment.assigned_by else None,
+                'notes': assignment.notes if assignment else None,
+            } if assignment else None,
+            'placement': placement_info,
+            'adoption': adoption_info,
+            'visits': FollowUpVisitSerializer(visits, many=True).data,
+            'reportable_visits': FollowUpVisitSerializer(reportable_visits, many=True).data,
+            'case_notes': CaseNoteSerializer(case_notes, many=True).data,
+            'assessments': WelfareAssessmentSerializer(assessments, many=True).data,
+            'risks': CaseRiskSerializer(risks, many=True).data,
+            'summary': {
+                'total_visits': FollowUpVisit.objects.filter(child=child).count(),
+                'completed_visits': FollowUpVisit.objects.filter(child=child, status='Completed').count(),
+                'overdue_visits': overdue_count,
+                'total_notes': CaseNote.objects.filter(child=child).count(),
+                'open_risks': CaseRisk.objects.filter(child=child, status__in=['Open', 'Investigating']).count(),
+            },
+        })
+
 
 class SocialWorkerFollowUpManagementViewSet(viewsets.ViewSet):
     """Allow social workers to edit and update follow-up reports"""
@@ -220,9 +359,21 @@ class SocialWorkerFollowUpManagementViewSet(viewsets.ViewSet):
                 status=status.HTTP_404_NOT_FOUND
             )
         
-        # Social workers can only edit their own visits
-        if visit.social_worker != request.user:
-            raise PermissionDenied("You can only edit your own follow-up visits")
+        # Validate the visit belongs to the social worker or is for a child they're assigned to
+        is_visit_owner = visit.social_worker == request.user
+        is_assigned_to_child = SocialWorkerAssignment.objects.filter(
+            social_worker=request.user, child=visit.child, is_active=True
+        ).exists()
+        
+        if not (is_visit_owner or is_assigned_to_child):
+            raise PermissionDenied("You can only submit reports for your own visits or assigned cases")
+        
+        # Validate visit status is eligible for reporting
+        if visit.status not in ('Scheduled', 'Completed'):
+            return Response(
+                {'error': 'This visit is not eligible for reporting (status: %s)' % visit.status},
+                status=status.HTTP_400_BAD_REQUEST
+            )
         
         # Update notes
         if notes:
@@ -232,12 +383,21 @@ class SocialWorkerFollowUpManagementViewSet(viewsets.ViewSet):
         # Create or update assessment
         if assessment_summary:
             from .models import WelfareAssessment
-            assessment, created = WelfareAssessment.objects.get_or_create(visit=visit)
-            assessment.assessment_date = timezone.now().date()
-            assessment.summary = assessment_summary
-            assessment.recommendations = assessment_recommendations or ""
-            assessment.assessor = request.user
-            assessment.save()
+            assessment, created = WelfareAssessment.objects.get_or_create(
+                visit=visit,
+                defaults={
+                    'assessment_date': timezone.now().date(),
+                    'assessor': request.user,
+                    'summary': assessment_summary,
+                    'recommendations': assessment_recommendations or "",
+                }
+            )
+            if not created:
+                assessment.assessment_date = timezone.now().date()
+                assessment.summary = assessment_summary
+                assessment.recommendations = assessment_recommendations or ""
+                assessment.assessor = request.user
+                assessment.save()
         
         # Add case note
         if notes:

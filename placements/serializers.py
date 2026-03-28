@@ -21,7 +21,7 @@ class PlacementDocumentSerializer(serializers.ModelSerializer):
     class Meta:
         model = PlacementDocument
         fields = [
-            'id', 'placement_request', 'document_type', 'document_file', 'file_name',
+            'id', 'placement_request', 'document_type', 'document_category', 'document_file', 'file_name',
             'uploaded_by', 'uploaded_by_name', 'uploaded_date', 'description'
         ]
         read_only_fields = ['id', 'uploaded_by', 'uploaded_by_name', 'uploaded_date']
@@ -29,6 +29,8 @@ class PlacementDocumentSerializer(serializers.ModelSerializer):
 
 class FosterFamilySerializer(serializers.ModelSerializer):
     approved_by_name = serializers.CharField(source='approved_by.get_full_name', read_only=True)
+    registered_by_name = serializers.CharField(source='registered_by.get_full_name', read_only=True, allow_null=True)
+    orphanage_name = serializers.CharField(source='orphanage.name', read_only=True, allow_null=True)
     placement_count = serializers.SerializerMethodField()
     active_placements = serializers.SerializerMethodField()
     
@@ -36,8 +38,15 @@ class FosterFamilySerializer(serializers.ModelSerializer):
         model = FosterFamily
         fields = [
             'id', 'family_name', 'address', 'phone', 'email', 'primary_contact',
-            'approved', 'approved_by', 'approved_by_name', 'approved_date',
+            'approved', 'approval_status', 'approved_by', 'approved_by_name', 'approved_date',
+            'rejection_reason', 'registered_by', 'registered_by_name',
+            'orphanage', 'orphanage_name', 'created_at',
             'placement_count', 'active_placements'
+        ]
+        read_only_fields = [
+            'id', 'approved', 'approval_status', 'approved_by', 'approved_by_name',
+            'approved_date', 'rejection_reason', 'registered_by', 'registered_by_name',
+            'orphanage', 'orphanage_name', 'created_at',
         ]
     
     def get_placement_count(self, obj):
@@ -77,14 +86,17 @@ class PlacementRequestSerializer(serializers.ModelSerializer):
         model = PlacementRequest
         fields = [
             'id', 'child', 'child_details', 'family', 'family_details',
-            'requested_by', 'requested_by_name', 'status', 'requested_date',
+            'request_type', 'requested_by', 'requested_by_name', 'status', 'requested_date',
             'reviewed_by', 'reviewed_by_name', 'reviewed_date', 'review_notes',
-            'submitted_to_dcs_date', 'documents'
+            'submitted_to_dcs_date', 'documents',
+            # Adoption-specific fields
+            'motivation_letter', 'home_study_date', 'home_study_completed',
+            'home_study_approved', 'court_hearing_date', 'finalization_date',
         ]
         read_only_fields = [
             'id', 'child_details', 'family_details', 'requested_by', 'requested_by_name',
             'status', 'requested_date', 'reviewed_by', 'reviewed_by_name',
-            'reviewed_date', 'review_notes', 'submitted_to_dcs_date', 'documents'
+            'reviewed_date', 'submitted_to_dcs_date', 'documents',
         ]
     
     def get_child_details(self, obj):
@@ -169,7 +181,7 @@ class AdoptionApplicationSerializer(serializers.ModelSerializer):
         model = AdoptionApplication
         fields = [
             'id', 'child', 'child_details', 'family', 'family_details',
-            'status', 'application_date', 'submitted_date',
+            'placement_request', 'status', 'application_date', 'submitted_date',
             'reviewed_by', 'reviewed_by_name', 'reviewed_date', 'review_notes',
             'motivation_letter', 'home_study_date', 'home_study_completed',
             'home_study_approved', 'court_hearing_date', 'finalization_date',
@@ -177,7 +189,7 @@ class AdoptionApplicationSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             'id', 'application_date', 'child_details', 'family_details',
-            'created_by', 'created_by_name', 'created_at', 'updated_at', 'documents'
+            'placement_request', 'created_by', 'created_by_name', 'created_at', 'updated_at', 'documents'
         ]
     
     def get_child_details(self, obj):

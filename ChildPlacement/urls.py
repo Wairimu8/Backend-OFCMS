@@ -13,6 +13,7 @@ api_router.register(r'health-records', api_views.HealthRecordViewSet, basename='
 api_router.register(r'education-details', api_views.EducationDetailViewSet, basename='education_detail')
 api_router.register(r'documents', api_views.PlacementDocumentViewSet, basename='document')
 api_router.register(r'case-history', api_views.CaseHistoryViewSet, basename='case_history')
+api_router.register(r'dashboard', api_views.DashboardViewSet, basename='dashboard')
 
 urlpatterns = [
     # API endpoints

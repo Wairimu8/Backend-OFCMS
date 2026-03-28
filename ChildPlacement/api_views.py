@@ -11,10 +11,10 @@ from .serializers import (
     ChildSerializer, PlacementCaseSerializer, HealthRecordSerializer,
     EducationDetailSerializer, PlacementDocumentSerializer, CaseHistorySerializer
 )
-from placements.models import PlacementRequest
+from placements.models import PlacementRequest, PlacementHistory, AdoptionHistory
 from accounts.models import Orphanage
 from accounts.permissions import get_user_profile
-from followups.models import SocialWorkerAssignment
+from followups.models import SocialWorkerAssignment, FollowUpVisit, CaseNote
 
 
 class ChildViewSet(viewsets.ModelViewSet):
@@ -27,25 +27,56 @@ class ChildViewSet(viewsets.ModelViewSet):
         
         # DCS Officers and staff see all children
         if self.request.user.is_staff or (user_profile and user_profile.role == 'dcs_officer'):
-            return Child.objects.all()
+            qs = Child.objects.all()
         
         # Orphanage admins see only their orphanage's children
-        if user_profile and user_profile.role == 'orphanage_admin':
+        elif user_profile and user_profile.role == 'orphanage_admin':
             orphanage = user_profile.get_managed_orphanage()
             if orphanage:
-                return Child.objects.filter(orphanage=orphanage)
-            return Child.objects.none()
+                qs = Child.objects.filter(orphanage=orphanage)
+            else:
+                return Child.objects.none()
         
-        # Social workers see ONLY children assigned to them for follow-up
-        if user_profile and user_profile.role == 'social_worker':
-            assigned_children = SocialWorkerAssignment.objects.filter(
+        # Social workers see ONLY children assigned to them or linked via follow-ups/notes
+        elif user_profile and user_profile.role == 'social_worker':
+            assigned_ids = SocialWorkerAssignment.objects.filter(
                 social_worker=self.request.user,
                 is_active=True
             ).values_list('child_id', flat=True)
-            return Child.objects.filter(id__in=assigned_children)
-        
-        # Deny access for unknown roles
-        return Child.objects.none()
+            visit_ids = FollowUpVisit.objects.filter(
+                social_worker=self.request.user
+            ).values_list('child_id', flat=True)
+            note_ids = CaseNote.objects.filter(
+                created_by=self.request.user
+            ).values_list('child_id', flat=True)
+            all_ids = set(assigned_ids) | set(visit_ids) | set(note_ids)
+            qs = Child.objects.filter(id__in=all_ids)
+        else:
+            # Deny access for unknown roles
+            return Child.objects.none()
+
+        # Filter to only eligible children for placement/adoption forms
+        if self.request.query_params.get('eligible_for_placement') == 'true':
+            # Exclude children with ineligible statuses
+            qs = qs.exclude(status__in=['Pending Placement', 'Placed', 'Inactive', 'Transferred', 'Adopted'])
+
+            # Exclude children with active (non-terminal) placement requests
+            children_with_active_requests = PlacementRequest.objects.filter(
+                status__in=['Pending', 'Submitted to DCS', 'Approved']
+            ).values_list('child_id', flat=True)
+            qs = qs.exclude(id__in=children_with_active_requests)
+
+            # Exclude children with active placement history (currently placed)
+            children_actively_placed = PlacementHistory.objects.filter(
+                end_date__isnull=True
+            ).values_list('child_id', flat=True)
+            qs = qs.exclude(id__in=children_actively_placed)
+
+            # Exclude children who have been adopted
+            children_adopted = AdoptionHistory.objects.values_list('child_id', flat=True)
+            qs = qs.exclude(id__in=children_adopted)
+
+        return qs
 
     @staticmethod
     def is_authorized(user):
@@ -68,29 +99,49 @@ class ChildViewSet(viewsets.ModelViewSet):
             serializer.save(created_by=self.request.user)
 
     def perform_update(self, serializer):
-        if not self.is_authorized(self.request.user):
-            raise PermissionDenied("Only Admin, Orphanage Admin, or DCS Officer can update child records")
-        
         child = self.get_object()
         user_profile = get_user_profile(self.request.user)
-        
-        # Check if child is in active placement (can't edit unless DCS)
+        role = user_profile.role if user_profile else None
+
+        # Social workers, DCS officers, and admins can update child records
+        allowed_roles = ['orphanage_admin', 'dcs_officer', 'social_worker']
+        if not self.request.user.is_staff and role not in allowed_roles:
+            raise PermissionDenied("You do not have permission to update child records.")
+
+        # If child is pending placement, placed, or adopted, only social workers and DCS can edit
+        if child.status in ('Pending Placement', 'Placed', 'Adopted'):
+            if role == 'orphanage_admin':
+                raise PermissionDenied(
+                    f"Cannot edit a child record with status '{child.status}'. "
+                    "Only assigned Social Workers and DCS Officers can update children in this state."
+                )
+
+        # Check if child is in active placement case
         if hasattr(child, 'placement_case'):
             case = child.placement_case
-            if case.case_status in ['In Progress', 'Closed'] and not (user_profile and user_profile.role == 'dcs_officer') and not self.request.user.is_staff:
-                raise PermissionDenied("Cannot edit child record after placement has started. Only DCS Officers can modify records in active placements.")
-        
+            if case.case_status in ['In Progress', 'Closed'] and role == 'orphanage_admin':
+                raise PermissionDenied("Cannot edit child record after placement has started. Only Social Workers and DCS Officers can modify records in active placements.")
+
         # Orphanage admins can only edit their own orphanage's children
-        if user_profile and user_profile.role == 'orphanage_admin':
+        if role == 'orphanage_admin':
             orphanage = user_profile.get_managed_orphanage()
             if child.orphanage != orphanage:
                 raise PermissionDenied("You can only edit children from your own orphanage")
-        
+
         serializer.save()
 
     def perform_destroy(self, instance):
         user_profile = get_user_profile(self.request.user)
-        
+        role = user_profile.role if user_profile else None
+
+        # Only DCS officers and staff can delete placed/adopted/pending children
+        if instance.status in ('Pending Placement', 'Placed', 'Adopted'):
+            if not self.request.user.is_staff and role != 'dcs_officer':
+                raise PermissionDenied(
+                    f"Cannot delete a child record with status '{instance.status}'. "
+                    "Only DCS Officers can delete children with active or completed placements."
+                )
+
         # Check if child has placement request or history
         if hasattr(instance, 'placement_requests') and instance.placement_requests.exists():
             raise PermissionDenied("Cannot delete child with placement requests")
@@ -99,7 +150,7 @@ class ChildViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("Cannot delete child with placement history")
         
         # Orphanage admins can only delete from their own orphanage
-        if user_profile and user_profile.role == 'orphanage_admin':
+        if role == 'orphanage_admin':
             orphanage = user_profile.get_managed_orphanage()
             if instance.orphanage != orphanage:
                 raise PermissionDenied("You can only delete children from your own orphanage")
@@ -126,7 +177,14 @@ class PlacementCaseViewSet(viewsets.ModelViewSet):
                 return PlacementCase.objects.filter(child__orphanage=orphanage).prefetch_related('history')
             return PlacementCase.objects.none()
         
-        return PlacementCase.objects.prefetch_related('history').all()
+        # Social workers see cases for their assigned children only
+        if user_profile and user_profile.role == 'social_worker':
+            assigned_ids = SocialWorkerAssignment.objects.filter(
+                social_worker=self.request.user, is_active=True
+            ).values_list('child_id', flat=True)
+            return PlacementCase.objects.filter(child_id__in=assigned_ids).prefetch_related('history')
+        
+        return PlacementCase.objects.none()
 
     @staticmethod
     def is_authorized(user):
@@ -149,6 +207,9 @@ class HealthRecordViewSet(viewsets.ModelViewSet):
         """Filter health records based on user role"""
         user_profile = get_user_profile(self.request.user)
         
+        if self.request.user.is_staff or (user_profile and user_profile.role == 'dcs_officer'):
+            return HealthRecord.objects.all()
+        
         # Orphanage admins see only their orphanage's children's health records
         if user_profile and user_profile.role == 'orphanage_admin':
             orphanage = user_profile.get_managed_orphanage()
@@ -156,7 +217,14 @@ class HealthRecordViewSet(viewsets.ModelViewSet):
                 return HealthRecord.objects.filter(child__orphanage=orphanage)
             return HealthRecord.objects.none()
         
-        return HealthRecord.objects.all()
+        # Social workers see health records for their assigned children only
+        if user_profile and user_profile.role == 'social_worker':
+            assigned_ids = SocialWorkerAssignment.objects.filter(
+                social_worker=self.request.user, is_active=True
+            ).values_list('child_id', flat=True)
+            return HealthRecord.objects.filter(child_id__in=assigned_ids)
+        
+        return HealthRecord.objects.none()
 
     def perform_create(self, serializer):
         user_profile = get_user_profile(self.request.user)
@@ -175,6 +243,9 @@ class EducationDetailViewSet(viewsets.ModelViewSet):
         """Filter education records based on user role"""
         user_profile = get_user_profile(self.request.user)
         
+        if self.request.user.is_staff or (user_profile and user_profile.role == 'dcs_officer'):
+            return EducationDetail.objects.all()
+        
         # Orphanage admins see only their orphanage's children's education records
         if user_profile and user_profile.role == 'orphanage_admin':
             orphanage = user_profile.get_managed_orphanage()
@@ -182,7 +253,14 @@ class EducationDetailViewSet(viewsets.ModelViewSet):
                 return EducationDetail.objects.filter(child__orphanage=orphanage)
             return EducationDetail.objects.none()
         
-        return EducationDetail.objects.all()
+        # Social workers see education details for their assigned children only
+        if user_profile and user_profile.role == 'social_worker':
+            assigned_ids = SocialWorkerAssignment.objects.filter(
+                social_worker=self.request.user, is_active=True
+            ).values_list('child_id', flat=True)
+            return EducationDetail.objects.filter(child_id__in=assigned_ids)
+        
+        return EducationDetail.objects.none()
 
     def perform_create(self, serializer):
         user_profile = get_user_profile(self.request.user)
@@ -217,8 +295,14 @@ class PlacementDocumentViewSet(viewsets.ModelViewSet):
                 return qs.filter(child__orphanage=orphanage)
             return qs.none()
         
-        # Social workers see all documents
-        return qs
+        # Social workers see documents for their assigned children only
+        if user_profile and user_profile.role == 'social_worker':
+            assigned_ids = SocialWorkerAssignment.objects.filter(
+                social_worker=self.request.user, is_active=True
+            ).values_list('child_id', flat=True)
+            return qs.filter(child_id__in=assigned_ids)
+        
+        return qs.none()
 
     def perform_create(self, serializer):
         user_profile = get_user_profile(self.request.user)
@@ -244,6 +328,9 @@ class CaseHistoryViewSet(viewsets.ReadOnlyModelViewSet):
         """Filter case history based on user role"""
         user_profile = get_user_profile(self.request.user)
         
+        if self.request.user.is_staff or (user_profile and user_profile.role == 'dcs_officer'):
+            return CaseHistory.objects.all()
+        
         # Orphanage admins see only their orphanage's case history
         if user_profile and user_profile.role == 'orphanage_admin':
             orphanage = user_profile.get_managed_orphanage()
@@ -251,7 +338,14 @@ class CaseHistoryViewSet(viewsets.ReadOnlyModelViewSet):
                 return CaseHistory.objects.filter(placement_case__child__orphanage=orphanage)
             return CaseHistory.objects.none()
         
-        return CaseHistory.objects.all()
+        # Social workers see case history for their assigned children only
+        if user_profile and user_profile.role == 'social_worker':
+            assigned_ids = SocialWorkerAssignment.objects.filter(
+                social_worker=self.request.user, is_active=True
+            ).values_list('child_id', flat=True)
+            return CaseHistory.objects.filter(placement_case__child_id__in=assigned_ids)
+        
+        return CaseHistory.objects.none()
 
 
 class DashboardViewSet(viewsets.ViewSet):
@@ -284,10 +378,12 @@ class DashboardViewSet(viewsets.ViewSet):
                 )
             
             # Get statistics for this orphanage
-            # Exclude children who have been placed, adopted, or transferred
-            total_children = Child.objects.filter(orphanage=orphanage).exclude(status__in=['Placed', 'Adopted', 'Transferred']).count()
-            active_children = Child.objects.filter(orphanage=orphanage, status='Active').count()
-            placed_children = Child.objects.filter(orphanage=orphanage, status='Placed').count()
+            all_children = Child.objects.filter(orphanage=orphanage)
+            total_children = all_children.count()
+            active_children = all_children.filter(status='Active').count()
+            pending_placement_children = all_children.filter(status='Pending Placement').count()
+            placed_children = all_children.filter(status='Placed').count()
+            adopted_children = all_children.filter(status='Adopted').count()
             
             # Placement requests statistics
             placement_requests = PlacementRequest.objects.filter(child__orphanage=orphanage)
@@ -308,34 +404,20 @@ class DashboardViewSet(viewsets.ViewSet):
             approved_families = FosterFamily.objects.filter(approved=True).count()
             active_placements = PlacementHistory.objects.filter(end_date__isnull=True).count()
             
-            # Incomplete records - children missing key documents or information
-            children_needing_attention = []
-            for child in Child.objects.filter(orphanage=orphanage):
-                missing_items = []
-                
-                # Check for missing biodata
-                if not child.birth_certificate or not child.national_id:
-                    missing_items.append('identification_documents')
-                
-                # Check for missing health records
-                if not child.health_records.exists():
-                    missing_items.append('health_records')
-                
-                # Check for missing education details
-                if not hasattr(child, 'education_detail'):
-                    missing_items.append('education_details')
-                
-                # Check for missing placement case
-                if not hasattr(child, 'placement_case'):
-                    missing_items.append('placement_case')
-                
-                if missing_items:
-                    children_needing_attention.append({
-                        'child_id': child.id,
-                        'child_name': f"{child.first_name} {child.last_name}",
-                        'registration_number': child.registration_number,
-                        'missing_items': missing_items
-                    })
+            # Alerts: concise counts only
+            incomplete_records_count = 0
+            for child in all_children:
+                if (not child.birth_certificate or not child.national_id
+                        or not child.health_records.exists()
+                        or not hasattr(child, 'education_detail')
+                        or not hasattr(child, 'placement_case')):
+                    incomplete_records_count += 1
+
+            # Unread notifications for this user
+            from notifications.models import Notification
+            unread_notifications = Notification.objects.filter(
+                recipient=request.user, read=False
+            ).count()
             
             # Recent activities
             recent_requests = placement_requests.order_by('-requested_date')[:5]
@@ -374,7 +456,9 @@ class DashboardViewSet(viewsets.ViewSet):
                 'children_summary': {
                     'total': total_children,
                     'active': active_children,
+                    'pending_placement': pending_placement_children,
                     'placed': placed_children,
+                    'adopted': adopted_children,
                 },
                 'placement_requests': {
                     'pending': pending_requests,
@@ -383,23 +467,12 @@ class DashboardViewSet(viewsets.ViewSet):
                     'submitted_to_dcs': submitted_requests,
                     'total': placement_requests.count(),
                 },
-                'adoption_applications': {
-                    'draft': draft_adoptions,
-                    'submitted': submitted_adoptions,
-                    'approved': approved_adoptions,
-                    'completed': completed_adoptions,
-                    'total': adoption_apps.count(),
+                'alerts': {
+                    'pending_approvals': pending_requests + submitted_requests,
+                    'incomplete_records': incomplete_records_count,
+                    'unread_notifications': unread_notifications,
                 },
-                'foster_families': {
-                    'total_registered': total_families,
-                    'approved': approved_families,
-                    'active_placements': active_placements,
-                },
-                'records_needing_attention': {
-                    'count': len(children_needing_attention),
-                    'children': children_needing_attention[:10],  # Limit to 10 for performance
-                },
-                'recent_activities': recent_activities[:10]  # Show 10 most recent activities
+                'recent_activities': recent_activities[:5]
             })
         elif is_staff:
             # System admin dashboard - show all statistics

@@ -15,6 +15,7 @@ class Child(models.Model):
     STATUS_CHOICES = [
         ('Active', 'Active'),
         ('Inactive', 'Inactive'),
+        ('Pending Placement', 'Pending Placement'),
         ('Placed', 'Placed'),
         ('Transferred', 'Transferred'),
     ]
