@@ -8,6 +8,7 @@ from django.utils import timezone
 from django.contrib.auth.models import User
 from ChildPlacement.models import Child
 from accounts.permissions import user_has_role, get_user_profile
+from notifications.models import Notification
 import logging
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,21 @@ class SocialWorkerAssignmentViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("Only DCS Officer can assign social workers")
         
         serializer.save(assigned_by=self.request.user)
+
+        # Notify the assigned social worker
+        assigned_sw = serializer.instance.social_worker
+        child = serializer.instance.child
+        if assigned_sw:
+            Notification.objects.create(
+                recipient=assigned_sw,
+                title="New Case Assignment",
+                message=(
+                    f"You have been assigned to a new case: "
+                    f"{child.first_name} {child.last_name}. "
+                    f"Please review the case details and schedule a follow-up visit."
+                ),
+                sent_at=timezone.now()
+            )
 
     def perform_update(self, serializer):
         user_profile = get_user_profile(self.request.user)
@@ -170,6 +186,26 @@ class FollowUpVisitViewSet(viewsets.ModelViewSet):
         
         serializer.save(scheduled_by=self.request.user, social_worker=self.request.user if user_profile and user_profile.role == 'social_worker' else None)
 
+        # If a DCS officer scheduled the visit, notify the assigned social worker
+        if user_profile and user_profile.role == 'dcs_officer':
+            visit = serializer.instance
+            child = visit.child
+            # Find the active social worker assigned to this child
+            assignment = SocialWorkerAssignment.objects.filter(
+                child=child, is_active=True
+            ).select_related('social_worker').first()
+            if assignment and assignment.social_worker:
+                Notification.objects.create(
+                    recipient=assignment.social_worker,
+                    title="Follow-Up Visit Scheduled",
+                    message=(
+                        f"A follow-up visit has been scheduled for "
+                        f"{child.first_name} {child.last_name} "
+                        f"on {visit.scheduled_date}. Please prepare your visit report."
+                    ),
+                    sent_at=timezone.now()
+                )
+
     @action(detail=True, methods=['post'])
     def mark_completed(self, request, pk=None):
         """Mark a follow-up visit as completed - ONLY social workers can do this"""
@@ -195,6 +231,23 @@ class FollowUpVisitViewSet(viewsets.ModelViewSet):
         visit.social_worker = request.user  # Set the social worker if not already set
         visit.completed_date = timezone.now().date()
         visit.save()
+
+        # Notify all DCS officers that the visit has been completed
+        from accounts.models import UserProfile
+        dcs_user_ids = UserProfile.objects.filter(role='dcs_officer').values_list('user_id', flat=True)
+        for officer in User.objects.filter(id__in=dcs_user_ids):
+            Notification.objects.create(
+                recipient=officer,
+                title="Follow-Up Visit Completed",
+                message=(
+                    f"Social worker {request.user.get_full_name() or request.user.username} "
+                    f"completed a follow-up visit for "
+                    f"{visit.child.first_name} {visit.child.last_name} "
+                    f"on {visit.completed_date}."
+                ),
+                sent_at=timezone.now()
+            )
+
         return Response(FollowUpVisitSerializer(visit).data, status=status.HTTP_200_OK)
 
 
@@ -301,18 +354,22 @@ class CaseRiskViewSet(viewsets.ModelViewSet):
         
         serializer.save(created_by=self.request.user)
         
-        # Create notification for DCS officers when critical risk is flagged
-        from notifications.models import Notification
-        if serializer.validated_data.get('risk_level') == 'Critical':
-            dcs_users = User.objects.filter(userprofile__role='dcs_officer')
-            for dcs_user in dcs_users:
-                child = serializer.validated_data.get('child')
+        # Notify DCS officers when a high or critical risk is flagged
+        risk_level = serializer.instance.risk_level
+        if risk_level in ('High', 'Critical'):
+            from accounts.models import UserProfile
+            dcs_user_ids = UserProfile.objects.filter(role='dcs_officer').values_list('user_id', flat=True)
+            child = serializer.instance.child
+            risk_type = serializer.instance.risk_type
+            for officer in User.objects.filter(id__in=dcs_user_ids):
                 Notification.objects.create(
-                    recipient=dcs_user,
-                    message=f"CRITICAL RISK FLAGGED: {serializer.validated_data.get('risk_type')} for {child.first_name} {child.last_name}",
-                    notification_type='Risk',
-                    priority_level='High',
-                    linked_case=child
+                    recipient=officer,
+                    title=f"{risk_level} Risk Flagged",
+                    message=(
+                        f"A {risk_level.lower()} risk has been flagged: '{risk_type}' "
+                        f"for {child.first_name} {child.last_name}. Immediate attention may be required."
+                    ),
+                    sent_at=timezone.now()
                 )
 
     def perform_update(self, serializer):

@@ -5,6 +5,9 @@ from rest_framework.decorators import api_view, permission_classes, action
 from django.contrib.auth import authenticate
 from django.contrib.auth.models import User
 from django.db import transaction
+import logging
+
+logger = logging.getLogger(__name__)
 from .serializers import (
     UserSerializer, UserProfileSerializer, UserWithProfileSerializer,
     OrphanageSerializer, SocialWorkerRegistrySerializer,
@@ -262,12 +265,34 @@ class UserListAPIView(generics.ListAPIView):
 @api_view(['POST'])
 @permission_classes([permissions.AllowAny])
 def login_view(request):
+    logger.info(f"Login attempt received")
+    logger.info(f"  Request data: {request.data}")
+    logger.info(f"  Request method: {request.method}")
+    logger.info(f"  Content-Type: {request.META.get('CONTENT_TYPE')}")
+    
     username = request.data.get('username')
     password = request.data.get('password')
+    
+    logger.info(f"  Username: {username}")
+    logger.info(f"  Password: {'*' * len(password) if password else 'None'}")
+    
+    # Validate that username and password are provided
+    if not username or not password:
+        logger.warning(f"  Missing credentials - username: {bool(username)}, password: {bool(password)}")
+        return Response(
+            {'detail': 'Missing username or password', 'received': {'username': username, 'password': bool(password)}},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    
     user = authenticate(request, username=username, password=password)
+    logger.info(f"  Auth result: {user}")
+    
     if user is not None:
         token, _ = Token.objects.get_or_create(user=user)
+        logger.info(f"  Login successful for user: {user.username}")
         return Response({'token': token.key, 'user': UserWithProfileSerializer(user).data})
+    
+    logger.warning(f"  Login failed - Invalid credentials for username: {username}")
     return Response({'detail': 'Invalid credentials'}, status=status.HTTP_400_BAD_REQUEST)
 
 
@@ -308,6 +333,13 @@ def register_social_worker_view(request):
         'message': 'Account created successfully. You can now log in.',
         'user': UserWithProfileSerializer(user).data,
     }, status=status.HTTP_201_CREATED)
+
+
+@api_view(['GET'])
+@permission_classes([permissions.IsAuthenticated])
+def current_user_view(request):
+    """Return the authenticated user tied to the current token."""
+    return Response({'user': UserWithProfileSerializer(request.user).data}, status=status.HTTP_200_OK)
 
 
 @api_view(['POST'])

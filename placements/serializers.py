@@ -98,6 +98,14 @@ class PlacementRequestSerializer(serializers.ModelSerializer):
             'status', 'requested_date', 'reviewed_by', 'reviewed_by_name',
             'reviewed_date', 'submitted_to_dcs_date', 'documents',
         ]
+
+    def to_internal_value(self, data):
+        # Normalize blank optional date values so API clients can send empty strings safely.
+        mutable_data = data.copy()
+        for field in ['home_study_date', 'court_hearing_date', 'finalization_date']:
+            if mutable_data.get(field) == '':
+                mutable_data.pop(field, None)
+        return super().to_internal_value(mutable_data)
     
     def get_child_details(self, obj):
         """Get child biodata"""

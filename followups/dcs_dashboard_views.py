@@ -64,7 +64,7 @@ class DCSDashboardViewSet(viewsets.ViewSet):
             status='Active',
             placement_status__isnull=True
         ).annotate(
-            assignment_count=Count('socialworkerassignment', filter=Q(socialworkerassignment__is_active=True))
+            assignment_count=Count('social_worker_assignments', filter=Q(social_worker_assignments__is_active=True))
         ).filter(assignment_count=0)
         
         # Foster families pending approval
@@ -304,8 +304,8 @@ class DCSDashboardViewSet(viewsets.ViewSet):
             status='Placed'
         ).annotate(
             active_assignment_count=Count(
-                'socialworkerassignment',
-                filter=Q(socialworkerassignment__is_active=True)
+                'social_worker_assignments',
+                filter=Q(social_worker_assignments__is_active=True)
             )
         ).filter(active_assignment_count=0)
         

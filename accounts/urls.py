@@ -14,6 +14,7 @@ router.register(r'social-worker-registry', views.SocialWorkerRegistryViewSet, ba
 urlpatterns = [
     path('', include(router.urls)),
     path('login/', views.login_view, name='login'),
+    path('me/', views.current_user_view, name='current_user'),
     path('register/', views.register_social_worker_view, name='register'),
     path('onboard-orphanage/', views.onboard_orphanage_view, name='onboard_orphanage'),
     path('user-list/', views.UserListAPIView.as_view(), name='user_list'),
